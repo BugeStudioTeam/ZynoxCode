@@ -6,7 +6,7 @@ import type { ToolContext } from "./tools.js";
 import type { AgentUI, Message, ProviderRuntime } from "./types.js";
 
 function messageSize(message: Message): number {
-  let size = message.content.length;
+  let size = message.content.length + (message.reasoning?.length ?? 0);
   if (message.toolCalls) {
     for (const call of message.toolCalls) {
       size += call.name.length + call.arguments.length;
@@ -20,6 +20,31 @@ function trimLeading(history: Message[]): Message[] {
     history.shift();
   }
   return history;
+}
+
+function extractTaggedThinking(content: string): { content: string; reasoning?: string } {
+  let remaining = content.trimStart();
+  const parts: string[] = [];
+  while (true) {
+    const match = /^<(think|thinking)>/i.exec(remaining);
+    if (!match) {
+      break;
+    }
+    const closeTag = `</${match[1].toLowerCase()}>`;
+    const closeIndex = remaining.toLowerCase().indexOf(closeTag, match[0].length);
+    if (closeIndex < 0) {
+      break;
+    }
+    parts.push(remaining.slice(match[0].length, closeIndex).trim());
+    remaining = remaining.slice(closeIndex + closeTag.length).trimStart();
+  }
+  if (parts.length === 0) {
+    return { content };
+  }
+  return {
+    content: remaining,
+    reasoning: parts.filter((part) => part.length > 0).join("\n\n") || undefined
+  };
 }
 
 export class Agent {
@@ -53,8 +78,31 @@ export class Agent {
     return this.history.length;
   }
 
+  private hasNativeThinking(): boolean {
+    if (!this.runtime.thinking) {
+      return false;
+    }
+    const model = this.runtime.model.toLowerCase();
+    if (this.runtime.id === "anthropic") {
+      return (
+        model.includes("claude-sonnet-4") ||
+        model.includes("claude-opus-4") ||
+        model.includes("claude-haiku-4") ||
+        model.includes("claude-3-7") ||
+        model.includes("claude-3.7")
+      );
+    }
+    if (this.runtime.id === "google") {
+      return model.includes("gemini-2.5") || model.includes("gemini-3") || model.includes("thinking");
+    }
+    if (this.runtime.id === "deepseek") {
+      return model.includes("reasoner");
+    }
+    return false;
+  }
+
   private buildSystemPrompt(): string {
-    return [
+    const rules = [
       `You are ${APP_NAME} v${VERSION}, a terminal AI coding agent created by ${DEVELOPER}.`,
       `Repository: ${GITHUB_URL}`,
       "",
@@ -82,13 +130,23 @@ export class Agent {
       "7. Stay inside the workspace boundary unless explicitly permitted otherwise.",
       "8. Never print, guess, or expose API keys, tokens, or other secrets.",
       "9. When a task requires multiple steps, keep working through tool calls until it is complete, then report the final result.",
+      "10. Think carefully before acting. For complex tasks, reason through the approach, inspect evidence, and verify the outcome."
+    ];
+    if (this.runtime.thinking && !this.hasNativeThinking()) {
+      rules.push(
+        "11. Thinking is enabled. Begin your response or tool-call turn with a short <think>...</think> block containing your step-by-step reasoning, then continue with the answer or tool call outside the tags. The interface extracts the tags into a collapsible Thinking block. Do not repeat the tags in the final content."
+      );
+    }
+    rules.push(
       "",
       `Current provider: ${this.runtime.label}`,
       `Current model: ${this.runtime.model}`,
+      `Thinking: ${this.runtime.thinking ? "enabled" : "disabled"}`,
       "",
       "Environment:",
       this.systemInfoText
-    ].join("\n");
+    );
+    return rules.join("\n");
   }
 
   private prepareMessages(): Message[] {
@@ -125,21 +183,40 @@ export class Agent {
         throw error;
       }
       const label = `${this.runtime.label} · ${this.runtime.model}`;
+      const tagged = extractTaggedThinking(reply.content);
+      const reasoning =
+        [reply.reasoning?.trim(), tagged.reasoning?.trim()].filter((part): part is string => Boolean(part)).join("\n\n") ||
+        undefined;
+      const content = tagged.content;
+      if (reasoning) {
+        this.ui.printThinking(reasoning);
+      }
       if (reply.toolCalls.length === 0) {
         this.ui.stopSpinner();
-        if (reply.content.trim()) {
-          this.ui.printAssistant(reply.content, label);
+        if (content.trim()) {
+          this.ui.printAssistant(content, label);
         } else {
           this.ui.line();
           this.ui.printWarning("The model returned an empty response.");
         }
-        this.history.push({ role: "assistant", content: reply.content });
+        this.history.push({
+          role: "assistant",
+          content,
+          reasoning,
+          reasoningBlocks: reply.reasoningBlocks
+        });
         return;
       }
-      if (reply.content.trim()) {
-        this.ui.printAssistant(reply.content, label);
+      if (content.trim()) {
+        this.ui.printAssistant(content, label);
       }
-      this.history.push({ role: "assistant", content: reply.content, toolCalls: reply.toolCalls });
+      this.history.push({
+        role: "assistant",
+        content,
+        toolCalls: reply.toolCalls,
+        reasoning,
+        reasoningBlocks: reply.reasoningBlocks
+      });
       for (const call of reply.toolCalls) {
         if (signal.aborted) {
           throw new Error("Request cancelled");

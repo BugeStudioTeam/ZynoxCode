@@ -6,6 +6,7 @@ export interface ToolCall {
   id: string;
   name: string;
   arguments: string;
+  thoughtSignature?: string;
 }
 
 export interface Message {
@@ -14,6 +15,8 @@ export interface Message {
   toolCalls?: ToolCall[];
   toolCallId?: string;
   toolName?: string;
+  reasoning?: string;
+  reasoningBlocks?: unknown[];
 }
 
 export interface ToolDef {
@@ -22,15 +25,26 @@ export interface ToolDef {
   parameters: Record<string, unknown>;
 }
 
+export interface FilePreview {
+  path: string;
+  kind: "create" | "modify" | "delete";
+  diff: string;
+  additions: number;
+  deletions: number;
+}
+
 export interface ToolResult {
   ok: boolean;
   content: string;
   summary?: string;
+  preview?: FilePreview;
 }
 
 export interface ProviderReply {
   content: string;
   toolCalls: ToolCall[];
+  reasoning?: string;
+  reasoningBlocks?: unknown[];
 }
 
 export interface ProviderRuntime {
@@ -39,6 +53,7 @@ export interface ProviderRuntime {
   model: string;
   apiKey: string;
   baseUrl: string;
+  thinking: boolean;
 }
 
 export interface ProviderMeta {
@@ -53,6 +68,7 @@ export interface ProviderMeta {
 
 export interface AgentUI {
   printUser(text: string): void;
+  printThinking(text: string): void;
   printAssistant(text: string, label: string): void;
   printToolCall(name: string, summary: string): void;
   printToolResult(result: ToolResult): void;

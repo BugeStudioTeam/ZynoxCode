@@ -3,8 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { MAX_TOOL_OUTPUT } from "./constants.js";
+import { computeUnifiedDiff } from "./diff.js";
 import { gatherSystemInfo, formatSystemInfo } from "./system.js";
-import type { ToolDef, ToolResult } from "./types.js";
+import type { FilePreview, ToolDef, ToolResult } from "./types.js";
 
 export interface ToolContext {
   root: string;
@@ -192,6 +193,48 @@ function truncate(text: string, limit = MAX_TOOL_OUTPUT): string {
   return `${text.slice(0, limit)}\n...[truncated ${omitted} characters]`;
 }
 
+function makePreview(
+  filePath: string,
+  kind: FilePreview["kind"],
+  before: string,
+  after: string,
+  options?: { isNew?: boolean; isDeleted?: boolean }
+): FilePreview | undefined {
+  const result = computeUnifiedDiff(filePath, before, after, options);
+  if (!result.diff) {
+    return undefined;
+  }
+  const lines = result.diff.split("\n");
+  const maxLines = 300;
+  let diff = result.diff;
+  if (lines.length > maxLines) {
+    diff = [...lines.slice(0, maxLines), `... (${lines.length - maxLines} more diff lines truncated)`].join("\n");
+  }
+  return {
+    path: filePath,
+    kind,
+    diff,
+    additions: result.additions,
+    deletions: result.deletions
+  };
+}
+
+async function readTextFile(target: string): Promise<string | undefined> {
+  try {
+    const stat = await fsp.stat(target);
+    if (!stat.isFile() || stat.size > 2_000_000) {
+      return undefined;
+    }
+    const buffer = await fsp.readFile(target);
+    if (buffer.includes(0)) {
+      return undefined;
+    }
+    return buffer.toString("utf8");
+  } catch {
+    return undefined;
+  }
+}
+
 function globToRegExp(glob: string): RegExp {
   const normalized = glob.replace(/\\/g, "/");
   let result = "";
@@ -293,12 +336,27 @@ async function readFileTool(ctx: ToolContext, args: Record<string, unknown>): Pr
 async function writeFileTool(ctx: ToolContext, args: Record<string, unknown>): Promise<ToolResult> {
   const target = resolvePath(ctx, String(args.path ?? ""));
   const content = String(args.content ?? "");
+  const relative = toRelative(ctx, target);
+  let existed = false;
+  let before = "";
+  try {
+    const stat = await fsp.stat(target);
+    if (stat.isFile()) {
+      existed = true;
+      const existing = await readTextFile(target);
+      before = existing ?? "";
+    }
+  } catch {
+    existed = false;
+  }
   await fsp.mkdir(path.dirname(target), { recursive: true });
   await fsp.writeFile(target, content, "utf8");
+  const preview = makePreview(relative, existed ? "modify" : "create", before, content, { isNew: !existed });
   return {
     ok: true,
-    content: `Wrote ${Buffer.byteLength(content, "utf8")} bytes to ${toRelative(ctx, target)}`,
-    summary: `wrote ${toRelative(ctx, target)} (${Buffer.byteLength(content, "utf8")} bytes)`
+    content: `Wrote ${Buffer.byteLength(content, "utf8")} bytes to ${relative}`,
+    summary: `wrote ${relative} (${Buffer.byteLength(content, "utf8")} bytes)`,
+    preview
   };
 }
 
@@ -327,10 +385,13 @@ async function editFileTool(ctx: ToolContext, args: Record<string, unknown>): Pr
   const updated = replaceAll ? original.split(oldString).join(newString) : original.replace(oldString, newString);
   await fsp.writeFile(target, updated, "utf8");
   const replaced = replaceAll ? occurrences : 1;
+  const relative = toRelative(ctx, target);
+  const preview = makePreview(relative, "modify", original, updated);
   return {
     ok: true,
-    content: `Replaced ${replaced} occurrence(s) in ${toRelative(ctx, target)}`,
-    summary: `edited ${toRelative(ctx, target)} (${replaced} replacement${replaced === 1 ? "" : "s"})`
+    content: `Replaced ${replaced} occurrence(s) in ${relative}`,
+    summary: `edited ${relative} (${replaced} replacement${replaced === 1 ? "" : "s"})`,
+    preview
   };
 }
 
@@ -339,7 +400,9 @@ async function deletePathTool(ctx: ToolContext, args: Record<string, unknown>): 
   if (target === ctx.root) {
     return { ok: false, content: "Refusing to delete the workspace root" };
   }
+  const relative = toRelative(ctx, target);
   const stat = await fsp.lstat(target);
+  let preview: FilePreview | undefined;
   if (stat.isDirectory()) {
     const entries = await fsp.readdir(target);
     if (entries.length > 0 && args.recursive !== true) {
@@ -347,12 +410,19 @@ async function deletePathTool(ctx: ToolContext, args: Record<string, unknown>): 
     }
     await fsp.rm(target, { recursive: true, force: false });
   } else {
+    if (stat.isFile()) {
+      const before = await readTextFile(target);
+      if (before !== undefined) {
+        preview = makePreview(relative, "delete", before, "", { isDeleted: true });
+      }
+    }
     await fsp.rm(target);
   }
   return {
     ok: true,
-    content: `Deleted ${toRelative(ctx, target)}`,
-    summary: `deleted ${toRelative(ctx, target)}`
+    content: `Deleted ${relative}`,
+    summary: `deleted ${relative}`,
+    preview
   };
 }
 

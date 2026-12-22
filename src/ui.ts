@@ -170,6 +170,20 @@ export class TerminalUI {
 
   underline: Styler = (text) => this.style("4")(text);
 
+  printThinking(text: string): void {
+    this.stopSpinner();
+    this.line();
+    this.line(`  ${this.magenta("✻")} ${this.bold("Thinking")}`);
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    const limit = 80;
+    for (let index = 0; index < Math.min(limit, lines.length); index += 1) {
+      this.line(`  ${this.italic(this.gray(lines[index]))}`);
+    }
+    if (lines.length > limit) {
+      this.line(`  ${this.dim(`… ${lines.length - limit} more thinking lines`)}`);
+    }
+  }
+
   printAssistant(text: string, label: string): void {
     this.stopSpinner();
     this.line();
@@ -253,6 +267,33 @@ export class TerminalUI {
       this.line(`  ${this.green("✓")} ${this.dim(summary)}`);
     } else {
       this.line(`  ${this.red("✗")} ${this.red(summary)}`);
+    }
+    const preview = result.preview;
+    if (preview && preview.diff) {
+      this.line(
+        `  ${this.gray(`± ${preview.path}`)} ${this.green(`+${preview.additions}`)} ${this.red(`-${preview.deletions}`)}`
+      );
+      const diffLines = preview.diff.split("\n");
+      const limit = 18;
+      for (let index = 0; index < Math.min(limit, diffLines.length); index += 1) {
+        const item = diffLines[index];
+        let styled: string;
+        if (item.startsWith("+++") || item.startsWith("---")) {
+          styled = this.gray(item);
+        } else if (item.startsWith("@@")) {
+          styled = this.cyan(item);
+        } else if (item.startsWith("+")) {
+          styled = this.green(item);
+        } else if (item.startsWith("-")) {
+          styled = this.red(item);
+        } else {
+          styled = this.dim(item);
+        }
+        this.line(`  ${styled}`);
+      }
+      if (diffLines.length > limit) {
+        this.line(`  ${this.dim(`… ${diffLines.length - limit} more diff lines`)}`);
+      }
     }
   }
 

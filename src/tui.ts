@@ -9,7 +9,7 @@ import { isProviderId, PROVIDER_ORDER, PROVIDERS } from "./providers.js";
 import { formatSystemInfo, gatherSystemInfo } from "./system.js";
 import { TOOL_DEFS } from "./tools.js";
 import type { ToolContext } from "./tools.js";
-import type { AgentUI, ProviderId, ProviderRuntime, ToolResult } from "./types.js";
+import type { AgentUI, FilePreview, ProviderId, ProviderRuntime, ToolResult } from "./types.js";
 
 interface Style {
   fg?: string;
@@ -44,7 +44,7 @@ interface TLine {
   clickableBlock?: number;
 }
 
-type BlockKind = "banner" | "user" | "assistant" | "tool" | "system";
+type BlockKind = "banner" | "user" | "thinking" | "assistant" | "tool" | "system";
 type SystemTone = "info" | "success" | "warning" | "error";
 
 interface Block {
@@ -60,6 +60,7 @@ interface Block {
   toolResultSummary?: string;
   toolOk?: boolean;
   toolPending?: boolean;
+  toolPreview?: FilePreview;
   expanded?: boolean;
   cache?: { width: number; version: number; lines: TLine[] };
 }
@@ -147,6 +148,7 @@ const COMMANDS: PaletteItem[] = [
   { name: "/tools", description: "List agent tools" },
   { name: "/cwd", description: "Show or change workspace directory" },
   { name: "/auto", description: "Toggle shell command auto-approve" },
+  { name: "/think", description: "Toggle model thinking and reasoning display" },
   { name: "/logo", description: "Show the ZynoxCode banner" },
   { name: "/version", description: "Show version and links" },
   { name: "/exit", description: "Exit ZynoxCode" }
@@ -348,9 +350,14 @@ export class Tui implements AgentUI {
       paletteSelected: { fg: this.fg("#f8fafc", "97"), bg: selectBg, bold: true },
       userLabel: { fg: "35", bold: true },
       botLabel: { fg: "36", bold: true },
+      thinkingHeader: { fg: this.fg("#c084fc", "35"), bold: true },
+      thinkingText: { fg: this.fg("#94a3b8", "90"), italic: true },
       tool: { fg: "33", bold: true },
       toolOk: { fg: "32" },
       toolErr: { fg: "31" },
+      diffAdd: { fg: this.fg("#4ade80", "32") },
+      diffDel: { fg: this.fg("#f87171", "31") },
+      diffHunk: { fg: this.fg("#38bdf8", "36") },
       cursor: { reverse: true },
       scrollThumb: { fg: "36", bold: true },
       scrollTrack: { fg: "90" },
@@ -1069,6 +1076,46 @@ export class Tui implements AgentUI {
           lines.push({ spans: lineSpans });
         }
       }
+    } else if (block.kind === "thinking") {
+      lines.push({ spans: [] });
+      const text = block.text ?? "";
+      const expanded = block.expanded === true;
+      lines.push({
+        spans: [
+          { text: "  ", style: undefined },
+          { text: "✻ ", style: this.s.thinkingHeader },
+          { text: "Thinking", style: this.s.thinkingHeader },
+          {
+            text: expanded
+              ? ` · ${text.length} chars · click to collapse`
+              : ` · ${text.length} chars · click to expand`,
+            style: this.s.dim
+          }
+        ],
+        clickableBlock: block.id
+      });
+      if (expanded && text.trim()) {
+        const rawLines = text.replace(/\r\n/g, "\n").split("\n");
+        const limit = 160;
+        const shown = rawLines.slice(0, limit);
+        for (const raw of shown) {
+          const wrapped = this.wrapWith(
+            [{ text: raw.length > 0 ? raw : " ", style: this.s.thinkingText }],
+            contentWidth,
+            [{ text: "    ", style: undefined }],
+            [{ text: "    ", style: undefined }]
+          );
+          for (const lineSpans of wrapped) {
+            lines.push({ spans: lineSpans, clickableBlock: block.id });
+          }
+        }
+        if (rawLines.length > limit) {
+          lines.push({
+            spans: [{ text: `    … ${rawLines.length - limit} more thinking lines`, style: this.s.dim }],
+            clickableBlock: block.id
+          });
+        }
+      }
     } else if (block.kind === "assistant") {
       lines.push({ spans: [] });
       lines.push({
@@ -1120,6 +1167,54 @@ export class Tui implements AgentUI {
           ],
           clickableBlock: clickable
         });
+      }
+      if (!block.toolPending && block.toolPreview && block.toolPreview.diff) {
+        const preview = block.toolPreview;
+        lines.push({
+          spans: [
+            { text: "  ", style: undefined },
+            { text: "± ", style: this.s.cyan },
+            { text: preview.path, style: this.s.white },
+            { text: `  +${preview.additions}`, style: this.s.diffAdd },
+            { text: ` -${preview.deletions}`, style: this.s.diffDel }
+          ],
+          clickableBlock: clickable
+        });
+        const diffLines = preview.diff.split("\n");
+        const limit = block.expanded ? 220 : 12;
+        const shown = diffLines.slice(0, limit);
+        for (const raw of shown) {
+          let style = this.s.dim;
+          if (raw.startsWith("+++") || raw.startsWith("---")) {
+            style = this.s.codeBorder;
+          } else if (raw.startsWith("@@")) {
+            style = this.s.diffHunk;
+          } else if (raw.startsWith("+")) {
+            style = this.s.diffAdd;
+          } else if (raw.startsWith("-")) {
+            style = this.s.diffDel;
+          }
+          const wrapped = this.wrapWith(
+            [{ text: raw.length > 0 ? raw : " ", style }],
+            contentWidth,
+            [{ text: "    ", style: undefined }],
+            [{ text: "    ", style: undefined }]
+          );
+          for (const lineSpans of wrapped) {
+            lines.push({ spans: lineSpans, clickableBlock: clickable });
+          }
+        }
+        if (diffLines.length > limit) {
+          lines.push({
+            spans: [
+              {
+                text: `    … ${diffLines.length - limit} more diff lines · click to ${block.expanded ? "collapse" : "expand"}`,
+                style: this.s.dim
+              }
+            ],
+            clickableBlock: clickable
+          });
+        }
       }
       if (block.expanded && block.toolContent !== undefined) {
         const rawLines = block.toolContent.replace(/\r\n/g, "\n").split("\n");
@@ -1276,6 +1371,16 @@ export class Tui implements AgentUI {
           this.toggleAuto();
         }
       },
+      {
+        label: `think:${this.runtime.thinking ? "on" : "off"}`,
+        style: this.runtime.thinking ? this.s.pillActive : this.s.pill,
+        action: () => {
+          if (!this.guardIdle()) {
+            return;
+          }
+          this.toggleThink();
+        }
+      },
       { label: "help", style: this.s.pill, action: () => this.openHelpModal() },
       { label: "tools", style: this.s.pill, action: () => this.openToolsModal() },
       {
@@ -1341,7 +1446,7 @@ export class Tui implements AgentUI {
       this.drawSpans(y, 1, line.spans, layout.contentWidth);
       if (line.clickableBlock !== undefined) {
         const blockId = line.clickableBlock;
-        this.addHit(1, 1 + layout.contentWidth - 1, y, () => this.toggleTool(blockId));
+        this.addHit(1, 1 + layout.contentWidth - 1, y, () => this.toggleBlock(blockId));
       }
     }
     if (flat.length > layout.transcriptRows && layout.transcriptRows > 0) {
@@ -1771,6 +1876,12 @@ export class Tui implements AgentUI {
     this.render();
   }
 
+  printThinking(text: string): void {
+    this.stopSpinner();
+    this.transcript.push(this.makeBlock({ kind: "thinking", text, expanded: true }));
+    this.render();
+  }
+
   printAssistant(text: string, label: string): void {
     this.stopSpinner();
     this.transcript.push(this.makeBlock({ kind: "assistant", text, label }));
@@ -1793,6 +1904,7 @@ export class Tui implements AgentUI {
         block.toolOk = result.ok;
         block.toolResultSummary = result.summary ?? (result.content.split("\n")[0] ?? "").slice(0, 120);
         block.toolContent = result.content;
+        block.toolPreview = result.preview;
         block.version += 1;
         this.render();
         return;
@@ -1803,7 +1915,8 @@ export class Tui implements AgentUI {
       toolName: "tool",
       toolResultSummary: result.summary ?? "",
       toolOk: result.ok,
-      toolContent: result.content
+      toolContent: result.content,
+      toolPreview: result.preview
     });
   }
 
@@ -2052,12 +2165,19 @@ export class Tui implements AgentUI {
       "  Ctrl+U / Ctrl+K    Delete before or after cursor",
       "  Ctrl+W             Delete previous word",
       "",
+      "THINKING AND FILE PREVIEWS",
+      "  Reasoning models display a Thinking block before the answer or tool step.",
+      "  File edits display a ± path preview with +additions and -deletions and diff lines.",
+      "  Click a Thinking or tool entry to expand or collapse its details.",
+      "  Use /think or the think header pill to toggle thinking on or off.",
+      "",
       "MOUSE",
-      "  Click header controls   Provider, model, auto-approve, help, tools, clear",
+      "  Click header controls   Provider, model, auto-approve, thinking, help, tools, clear",
       "  Mouse wheel             Scroll conversation or modal text",
       "  Drag transcript         Slide the conversation up and down",
       "  Drag scrollbar          Jump and slide through the conversation",
-      "  Click tool entry        Expand or collapse tool output",
+      "  Click thinking entry    Expand or collapse reasoning",
+      "  Click tool entry        Expand or collapse tool output and file diff",
       "  Click modal rows        Select provider or model",
       "  Click buttons           Close, confirm, cancel",
       "",
@@ -2115,6 +2235,7 @@ export class Tui implements AgentUI {
       `API key    ${maskKey(key)} (${source})`,
       `Workspace  ${this.workspace}`,
       `Approve    ${this.autoApprove ? "auto" : "confirm"}`,
+      `Thinking   ${this.runtime.thinking ? "enabled" : "disabled"}`,
       `Platform   ${process.platform} ${process.arch}`,
       `Node       ${process.version}`
     ]);
@@ -2198,6 +2319,16 @@ export class Tui implements AgentUI {
     this.ctx.autoApprove = this.autoApprove;
     await saveConfig(this.config);
     this.addSystem(`Command auto-approve ${this.autoApprove ? "enabled" : "disabled"}`, "success");
+  }
+
+  private async toggleThink(): Promise<void> {
+    const next = !this.runtime.thinking;
+    this.runtime = { ...this.runtime, thinking: next };
+    this.config.thinking = next;
+    await saveConfig(this.config);
+    this.agent.updateRuntime(this.runtime);
+    this.invalidateAllBanners();
+    this.addSystem(`Thinking ${next ? "enabled" : "disabled"}`, "success");
   }
 
   private changeWorkspace(target: string): void {
@@ -2311,6 +2442,12 @@ export class Tui implements AgentUI {
         }
         await this.toggleAuto();
         return;
+      case "think":
+        if (!this.guardIdle()) {
+          return;
+        }
+        await this.toggleThink();
+        return;
       case "logo":
         this.transcript.push(this.makeBlock({ kind: "banner" }));
         this.followBottom = true;
@@ -2346,9 +2483,15 @@ export class Tui implements AgentUI {
     this.render();
   }
 
-  private toggleTool(blockId: number): void {
+  private toggleBlock(blockId: number): void {
     const block = this.transcript.find((entry) => entry.id === blockId);
-    if (!block || block.kind !== "tool" || block.toolContent === undefined) {
+    if (!block) {
+      return;
+    }
+    if (block.kind === "tool" && block.toolContent === undefined) {
+      return;
+    }
+    if (block.kind !== "tool" && block.kind !== "thinking") {
       return;
     }
     block.expanded = !block.expanded;

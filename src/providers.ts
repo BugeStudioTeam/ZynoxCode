@@ -215,6 +215,8 @@ async function chatOpenAICompatible(runtime: ProviderRuntime, messages: Message[
   const choice = choices[0] as Record<string, unknown>;
   const message = (choice.message ?? {}) as Record<string, unknown>;
   const content = extractOpenAIContent(message.content);
+  const rawReasoning = message.reasoning_content ?? message.reasoning;
+  const reasoning = typeof rawReasoning === "string" ? rawReasoning : extractOpenAIContent(rawReasoning);
   const toolCalls: ToolCall[] = [];
   const rawCalls = message.tool_calls;
   if (Array.isArray(rawCalls)) {
@@ -233,12 +235,33 @@ async function chatOpenAICompatible(runtime: ProviderRuntime, messages: Message[
       });
     });
   }
-  return { content, toolCalls };
+  return { content, toolCalls, reasoning: reasoning || undefined };
+}
+
+function supportsAnthropicThinking(model: string): boolean {
+  const normalized = model.toLowerCase();
+  return (
+    normalized.includes("claude-sonnet-4") ||
+    normalized.includes("claude-opus-4") ||
+    normalized.includes("claude-haiku-4") ||
+    normalized.includes("claude-3-7") ||
+    normalized.includes("claude-3.7")
+  );
+}
+
+function supportsGoogleThinking(model: string): boolean {
+  const normalized = model.toLowerCase();
+  return (
+    normalized.includes("gemini-2.5") ||
+    normalized.includes("gemini-3") ||
+    normalized.includes("thinking")
+  );
 }
 
 async function chatAnthropic(runtime: ProviderRuntime, messages: Message[], tools: ToolDef[], signal?: AbortSignal): Promise<ProviderReply> {
   const systemParts: string[] = [];
   const converted: Array<Record<string, unknown>> = [];
+  const thinkingEnabled = runtime.thinking && supportsAnthropicThinking(runtime.model);
   let lastWasToolResult = false;
   for (const message of messages) {
     if (message.role === "system") {
@@ -252,6 +275,13 @@ async function chatAnthropic(runtime: ProviderRuntime, messages: Message[], tool
     }
     if (message.role === "assistant") {
       const blocks: Array<Record<string, unknown>> = [];
+      if (thinkingEnabled && message.reasoningBlocks && message.reasoningBlocks.length > 0) {
+        for (const rawBlock of message.reasoningBlocks) {
+          if (rawBlock && typeof rawBlock === "object") {
+            blocks.push(rawBlock as Record<string, unknown>);
+          }
+        }
+      }
       if (message.content && message.content.trim()) {
         blocks.push({ type: "text", text: message.content });
       }
@@ -302,6 +332,9 @@ async function chatAnthropic(runtime: ProviderRuntime, messages: Message[], tool
       input_schema: tool.parameters
     }));
   }
+  if (thinkingEnabled) {
+    body.thinking = { type: "enabled", budget_tokens: 4096 };
+  }
   const data = await requestJson(
     `${runtime.baseUrl}/messages`,
     {
@@ -321,10 +354,19 @@ async function chatAnthropic(runtime: ProviderRuntime, messages: Message[], tool
     throw new Error("Anthropic returned an unexpected response");
   }
   let content = "";
+  const reasoningParts: string[] = [];
+  const reasoningBlocks: unknown[] = [];
   const toolCalls: ToolCall[] = [];
   for (const raw of blocks) {
     const block = raw as Record<string, unknown>;
-    if (block.type === "text" && typeof block.text === "string") {
+    if (block.type === "thinking") {
+      if (typeof block.thinking === "string" && block.thinking.trim()) {
+        reasoningParts.push(block.thinking);
+      }
+      reasoningBlocks.push(block);
+    } else if (block.type === "redacted_thinking") {
+      reasoningBlocks.push(block);
+    } else if (block.type === "text" && typeof block.text === "string") {
       content += block.text;
     } else if (block.type === "tool_use") {
       const id = typeof block.id === "string" && block.id ? block.id : `toolu_${Date.now()}`;
@@ -334,7 +376,12 @@ async function chatAnthropic(runtime: ProviderRuntime, messages: Message[], tool
       }
     }
   }
-  return { content, toolCalls };
+  return {
+    content,
+    toolCalls,
+    reasoning: reasoningParts.join("\n\n") || undefined,
+    reasoningBlocks: reasoningBlocks.length > 0 ? reasoningBlocks : undefined
+  };
 }
 
 function sanitizeSchema(value: unknown): unknown {
@@ -376,7 +423,13 @@ async function chatGoogle(runtime: ProviderRuntime, messages: Message[], tools: 
       }
       if (message.toolCalls) {
         for (const call of message.toolCalls) {
-          parts.push({ functionCall: { name: call.name, args: safeJsonParse(call.arguments) } });
+          const part: Record<string, unknown> = {
+            functionCall: { name: call.name, args: safeJsonParse(call.arguments) }
+          };
+          if (call.thoughtSignature) {
+            part.thoughtSignature = call.thoughtSignature;
+          }
+          parts.push(part);
         }
       }
       if (parts.length === 0) {
@@ -403,6 +456,9 @@ async function chatGoogle(runtime: ProviderRuntime, messages: Message[], tools: 
     }
   }
   const body: Record<string, unknown> = { contents };
+  if (runtime.thinking && supportsGoogleThinking(runtime.model)) {
+    body.generationConfig = { thinkingConfig: { includeThoughts: true } };
+  }
   if (systemParts.length > 0) {
     body.systemInstruction = { parts: [{ text: systemParts.join("\n\n") }] };
   }
@@ -440,22 +496,28 @@ async function chatGoogle(runtime: ProviderRuntime, messages: Message[], tools: 
   const content = (candidate.content ?? {}) as Record<string, unknown>;
   const parts = Array.isArray(content.parts) ? content.parts : [];
   let text = "";
+  let reasoning = "";
   const toolCalls: ToolCall[] = [];
   parts.forEach((raw, index) => {
     const part = raw as Record<string, unknown>;
-    if (typeof part.text === "string" && part.thought !== true) {
-      text += part.text;
+    if (typeof part.text === "string") {
+      if (part.thought === true) {
+        reasoning += part.text;
+      } else {
+        text += part.text;
+      }
     }
     const functionCall = part.functionCall as Record<string, unknown> | undefined;
     if (functionCall && typeof functionCall.name === "string") {
       toolCalls.push({
         id: `gemini_${index}_${Date.now()}`,
         name: functionCall.name,
-        arguments: JSON.stringify(functionCall.args ?? {})
+        arguments: JSON.stringify(functionCall.args ?? {}),
+        thoughtSignature: typeof part.thoughtSignature === "string" ? part.thoughtSignature : undefined
       });
     }
   });
-  return { content: text, toolCalls };
+  return { content: text, toolCalls, reasoning: reasoning || undefined };
 }
 
 export async function chat(

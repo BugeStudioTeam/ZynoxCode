@@ -11,6 +11,7 @@ export interface StoredConfig {
   baseUrls: Partial<Record<ProviderId, string>>;
   autoApprove: boolean;
   allowOutsideWorkspace: boolean;
+  thinking: boolean;
 }
 
 export interface LoadedConfig {
@@ -24,7 +25,8 @@ const DEFAULT_CONFIG: StoredConfig = {
   apiKeys: {},
   baseUrls: {},
   autoApprove: false,
-  allowOutsideWorkspace: false
+  allowOutsideWorkspace: false,
+  thinking: true
 };
 
 function sanitizeProvider(value: unknown): ProviderId | null {
@@ -58,7 +60,8 @@ export async function loadConfig(): Promise<LoadedConfig> {
       apiKeys: sanitizeMap(parsed.apiKeys, isString),
       baseUrls: sanitizeMap(parsed.baseUrls, isString),
       autoApprove: parsed.autoApprove === true,
-      allowOutsideWorkspace: parsed.allowOutsideWorkspace === true
+      allowOutsideWorkspace: parsed.allowOutsideWorkspace === true,
+      thinking: parsed.thinking !== false
     };
     return { config, exists: true };
   } catch {
@@ -123,7 +126,8 @@ export function getRuntime(config: StoredConfig, provider: ProviderId, modelOver
     label: meta.label,
     model: resolveModel(config, provider, modelOverride),
     apiKey: resolveApiKey(config, provider),
-    baseUrl: resolveBaseUrl(config, provider)
+    baseUrl: resolveBaseUrl(config, provider),
+    thinking: config.thinking !== false
   };
 }
 

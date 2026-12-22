@@ -12,6 +12,8 @@ ZynoxCode is a terminal AI coding agent built with TypeScript. It provides a ful
 - Fullscreen terminal UI on an alternate screen buffer with adaptive ASCII logo, gradients, markdown rendering, spinner, status bar, and scrollback
 - Mouse support: clickable header controls and modal rows/buttons, mouse wheel scrolling, transcript drag scrolling, scrollbar dragging, and click-to-expand tool output
 - Keyboard support: prompt history, cursor editing, slash command palette, paged scrolling, and modal navigation
+- Thinking and reasoning display: native reasoning for DeepSeek, Anthropic extended thinking, Google Gemini thought summaries, and OpenAI-compatible reasoning fields, shown as collapsible Thinking blocks
+- File change previews: unified diffs with line counts, additions, deletions, hunk headers, and collapsible full diff view for writes, edits, and deletions
 - Multi-provider support: OpenAI, Anthropic, DeepSeek, Google Gemini, Grok (xAI)
 - Agentic tool loop with automatic tool execution and result chaining
 - Software development and implementation
@@ -106,10 +108,12 @@ Clickable controls:
 - Provider pill: open the provider picker
 - Model pill: open the model picker
 - Auto pill: toggle shell command auto-approval
+- Think pill: toggle model thinking and reasoning display
 - Help and Tools pills: open help or tool reference modals
 - Clear pill: clear the conversation
 - Brand label: open the about dialog
-- Tool entries: click to expand or collapse tool output
+- Thinking entries: click to expand or collapse reasoning
+- Tool entries: click to expand or collapse tool output and file diff previews
 - Modal rows and buttons: select providers/models and confirm or close dialogs
 
 Sliding and scrolling:
@@ -136,6 +140,16 @@ Keyboard controls:
 
 Typing `/` opens a clickable command palette. API keys saved with `/key` are not placed in prompt history.
 
+Thinking and file previews:
+
+- When a model returns reasoning, ZynoxCode shows a `✻ Thinking` block before the answer or tool step. Click the block to collapse or expand it.
+- Anthropic extended thinking is enabled for supported Claude 4 and Claude 3.7 models and preserves signed thinking blocks across tool calls.
+- Google Gemini thinking is enabled for Gemini 2.5 and newer models, with thought summaries and thought signature preservation across tool calls.
+- DeepSeek reasoner reasoning and OpenAI-compatible reasoning fields are displayed when the provider returns them.
+- For models without native reasoning, enabling thinking asks the model to start its turn with `<think>...</think>` tags, which are extracted into a Thinking block and removed from the final content.
+- File-changing tools show a `± path +additions -deletions` preview with unified diff lines. Click a tool entry to expand or collapse the full diff.
+- Use `/think` or the header pill to toggle thinking on or off.
+
 When input is not a TTY, or when using `-p`, ZynoxCode falls back to a line-based terminal interface so piping and scripts continue to work.
 
 ## Interactive Commands
@@ -158,6 +172,7 @@ When input is not a TTY, or when using `-p`, ZynoxCode falls back to a line-base
 | `/cwd` | Show the workspace directory |
 | `/cwd <path>` | Change the workspace directory |
 | `/auto` | Toggle shell command auto-approval |
+| `/think` | Toggle model thinking and reasoning display |
 | `/logo` | Reprint the banner |
 | `/version` | Show version and links |
 | `/exit`, `/quit` | Exit |
@@ -209,7 +224,8 @@ Configuration file: `~/.zynoxcode/config.json`
   },
   "baseUrls": {},
   "autoApprove": false,
-  "allowOutsideWorkspace": false
+  "allowOutsideWorkspace": false,
+  "thinking": true
 }
 ```
 
@@ -232,6 +248,7 @@ src/providers.ts  OpenAI-compatible, Anthropic, and Gemini API clients
 src/tools.ts      Tool definitions and workspace execution
 src/tui.ts        Fullscreen terminal UI with mouse, modals, scrolling, and command palette
 src/ui.ts         Line-based terminal UI and readline wrapper for non-TTY mode
+src/diff.ts       Unified diff generation for file change previews
 src/logo.ts       ASCII logos
 src/config.ts     Configuration and key resolution
 src/system.ts     System information detection

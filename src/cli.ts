@@ -55,7 +55,7 @@ const HELP_TEXT = [
   "  XAI_API_KEY              Grok / xAI (or GROK_API_KEY)",
   "",
   "Interactive commands",
-  "  /help  /provider  /model  /models  /key  /config  /clear  /sys  /tools  /cwd  /auto  /logo  /version  /exit"
+  "  /help  /provider  /model  /models  /key  /config  /clear  /sys  /tools  /cwd  /auto  /think  /logo  /version  /exit"
 ].join("\n");
 
 function parseArgs(argv: string[]): CliOptions {
@@ -392,6 +392,7 @@ async function main(): Promise<void> {
               `API key    ${maskKey(key)} (${source})`,
               `Workspace  ${workspace}`,
               `Approve    ${autoApprove ? "auto" : "confirm"}`,
+              `Thinking   ${runtime.thinking ? "enabled" : "disabled"}`,
               `Config     ${CONFIG_FILE}`
             ].join("\n")
           );
@@ -426,6 +427,14 @@ async function main(): Promise<void> {
           ctx.autoApprove = autoApprove;
           await saveConfig(config);
           ui.printSuccess(`Command auto-approve ${autoApprove ? "enabled" : "disabled"}`);
+          break;
+        }
+        case "think": {
+          config.thinking = !runtime.thinking;
+          runtime = getRuntime(config, currentProvider, runtime.model);
+          agent.updateRuntime(runtime);
+          await saveConfig(config);
+          ui.printSuccess(`Thinking ${runtime.thinking ? "enabled" : "disabled"}`);
           break;
         }
         case "logo":
