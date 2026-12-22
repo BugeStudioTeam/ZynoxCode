@@ -1,5 +1,5 @@
 import readline from "node:readline";
-import { APP_NAME, DEVELOPER, GITHUB_URL } from "./constants.js";
+import { APP_NAME, BRAND_COLOR, BRAND_COLOR_256, DEVELOPER, GITHUB_URL } from "./constants.js";
 import { LOGO_FULL, LOGO_SMALL } from "./logo.js";
 import type { ConfirmDecision, ToolResult } from "./types.js";
 import { getAppVersion } from "./version.js";
@@ -14,16 +14,6 @@ function hexToRgb(hex: string): [number, number, number] {
     parseInt(value.slice(0, 2), 16),
     parseInt(value.slice(2, 4), 16),
     parseInt(value.slice(4, 6), 16)
-  ];
-}
-
-function mixHex(a: string, b: string, t: number): [number, number, number] {
-  const [r1, g1, b1] = hexToRgb(a);
-  const [r2, g2, b2] = hexToRgb(b);
-  return [
-    Math.round(r1 + (r2 - r1) * t),
-    Math.round(g1 + (g2 - g1) * t),
-    Math.round(b1 + (b2 - b1) * t)
   ];
 }
 
@@ -70,27 +60,15 @@ export class TerminalUI {
   gray: Styler = (text) => this.style("90")(text);
   white: Styler = (text) => this.style("37")(text);
 
-  private gradientLine(line: string): string {
+  private brandColor(text: string): string {
     if (!this.colorEnabled) {
-      return line;
+      return text;
     }
-    if (!this.trueColor) {
-      return this.cyan(line);
+    if (this.trueColor) {
+      const [r, g, b] = hexToRgb(BRAND_COLOR);
+      return `\x1b[38;2;${r};${g};${b}m${text}\x1b[0m`;
     }
-    const chars = Array.from(line);
-    const width = Math.max(1, chars.length - 1);
-    let output = "";
-    chars.forEach((char, index) => {
-      const t = index / width;
-      let rgb: [number, number, number];
-      if (t < 0.5) {
-        rgb = mixHex("#38bdf8", "#818cf8", t * 2);
-      } else {
-        rgb = mixHex("#818cf8", "#c084fc", (t - 0.5) * 2);
-      }
-      output += `\x1b[38;2;${rgb[0]};${rgb[1]};${rgb[2]}m${char}`;
-    });
-    return `${output}\x1b[0m`;
+    return `\x1b[${BRAND_COLOR_256}m${text}\x1b[0m`;
   }
 
   write(text: string): void {
@@ -107,13 +85,13 @@ export class TerminalUI {
     this.line();
     for (const rawLine of logo) {
       const plain = rawLine.replace(/\s+$/, "");
-      this.line(` ${this.gradientLine(plain)}`);
+      this.line(` ${this.brandColor(plain)}`);
     }
   }
 
   printWelcome(info: { provider: string; model: string; workspace: string; keySet: boolean; autoApprove: boolean }): void {
     this.line();
-    this.line(`  ${this.bold(this.gradientText(`${APP_NAME} ${getAppVersion()}`))}  ${this.dim("Terminal AI Agent")}`);
+    this.line(`  ${this.bold(this.brandColor(`${APP_NAME} ${getAppVersion()}`))}  ${this.dim("Terminal AI Agent")}`);
     this.line(`  ${this.dim(`by ${DEVELOPER}`)}  ${this.dim("·")}  ${this.dim(GITHUB_URL)}`);
     this.line();
     const keyLabel = info.keySet ? this.green("configured") : this.yellow("missing");
@@ -130,22 +108,7 @@ export class TerminalUI {
     this.line();
   }
 
-  private gradientText(text: string): string {
-    if (!this.colorEnabled) {
-      return text;
-    }
-    if (!this.trueColor) {
-      return this.cyan(text);
-    }
-    const chars = Array.from(text);
-    const width = Math.max(1, chars.length - 1);
-    let output = "";
-    chars.forEach((char, index) => {
-      const rgb = mixHex("#38bdf8", "#c084fc", index / width);
-      output += `\x1b[38;2;${rgb[0]};${rgb[1]};${rgb[2]}m${char}`;
-    });
-    return `${output}\x1b[0m`;
-  }
+
 
   printUser(text: string): void {
     this.line();
@@ -262,7 +225,7 @@ export class TerminalUI {
       }
       const heading = trimmed.match(/^(#{1,6})\s+(.*)$/);
       if (heading) {
-        this.line(`  ${this.bold(this.gradientText(heading[2]))}`);
+        this.line(`  ${this.bold(this.brandColor(heading[2]))}`);
         continue;
       }
       if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {

@@ -3,7 +3,7 @@ import path from "node:path";
 import { Agent } from "./agent.js";
 import { getRuntime, maskKey, resolveApiKey, saveConfig } from "./config.js";
 import type { StoredConfig } from "./config.js";
-import { APP_NAME, CONFIG_FILE, DEVELOPER, GITHUB_URL } from "./constants.js";
+import { APP_NAME, BRAND_COLOR, BRAND_COLOR_256, CONFIG_FILE, DEVELOPER, GITHUB_URL } from "./constants.js";
 import { getAppVersion } from "./version.js";
 import { createConversationId, deleteConversation, listConversations, loadConversation, saveConversation } from "./conversations.js";
 import type { StoredConversation } from "./conversations.js";
@@ -207,12 +207,6 @@ function hexToRgb(hex: string): [number, number, number] {
   return [parseInt(value.slice(0, 2), 16), parseInt(value.slice(2, 4), 16), parseInt(value.slice(4, 6), 16)];
 }
 
-function mixHex(a: string, b: string, t: number): [number, number, number] {
-  const [r1, g1, b1] = hexToRgb(a);
-  const [r2, g2, b2] = hexToRgb(b);
-  return [Math.round(r1 + (r2 - r1) * t), Math.round(g1 + (g2 - g1) * t), Math.round(b1 + (b2 - b1) * t)];
-}
-
 export class Tui implements AgentUI {
   private readonly colorEnabled: boolean;
   private readonly trueColor: boolean;
@@ -346,8 +340,9 @@ export class Tui implements AgentUI {
       cyan: { fg: "36" },
       accent: { fg: this.fg("#38bdf8", "36"), bold: true },
       accent2: { fg: this.fg("#c084fc", "35"), bold: true },
+      brand: { fg: this.fg(BRAND_COLOR, BRAND_COLOR_256), bold: true },
       strong: { fg: this.fg("#f8fafc", "97"), bold: true },
-      heading: { fg: this.fg("#a5b4fc", "35"), bold: true },
+      heading: { fg: this.fg(BRAND_COLOR, BRAND_COLOR_256), bold: true },
       inlineCode: { fg: this.fg("#7dd3fc", "36") },
       code: { fg: this.fg("#e2e8f0", "37") },
       codeBorder: { fg: this.fg("#475569", "90") },
@@ -764,25 +759,11 @@ export class Tui implements AgentUI {
     }
   }
 
-  private gradientSpans(text: string): Span[] {
+  private brandTextSpans(text: string): Span[] {
     if (!this.colorEnabled) {
       return [{ text }];
     }
-    if (!this.trueColor) {
-      return [{ text, style: this.s.cyan }];
-    }
-    const chars = Array.from(text);
-    const n = Math.max(1, chars.length - 1);
-    return chars.map((ch, index) => {
-      const t = index / n;
-      let rgb: [number, number, number];
-      if (t < 0.5) {
-        rgb = mixHex("#38bdf8", "#818cf8", t * 2);
-      } else {
-        rgb = mixHex("#818cf8", "#c084fc", (t - 0.5) * 2);
-      }
-      return { text: ch, style: { fg: `38;2;${rgb[0]};${rgb[1]};${rgb[2]}`, bold: true } };
-    });
+    return [{ text, style: this.s.brand }];
   }
 
   private wrapSpans(spans: Span[], width: number): Span[][] {
@@ -1015,7 +996,7 @@ export class Tui implements AgentUI {
     const lines: TLine[] = [];
     const logo = width >= LOGO_FULL[0].length ? LOGO_FULL : LOGO_SMALL;
     for (const rawLine of logo) {
-      lines.push({ spans: this.gradientSpans(rawLine.replace(/\s+$/, "")) });
+      lines.push({ spans: this.brandTextSpans(rawLine.replace(/\s+$/, "")) });
     }
     lines.push({ spans: [] });
     lines.push({ spans: [{ text: `  ${GITHUB_URL}`, style: this.s.link }] });
@@ -1368,7 +1349,7 @@ export class Tui implements AgentUI {
     const y = 0;
     let x = 1;
     const brandName = APP_NAME;
-    const brandSpans: Span[] = [...this.gradientSpans(brandName)];
+    const brandSpans: Span[] = [...this.brandTextSpans(brandName)];
     const brandW = this.spansWidth(brandSpans);
     const brandStart = x;
     if (x + brandW <= this.width) {
