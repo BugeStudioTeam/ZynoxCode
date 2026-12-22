@@ -1,0 +1,204 @@
+# ZynoxCode
+
+ZynoxCode is a terminal AI coding agent built with TypeScript. It provides a full chat interface in your terminal and can work with OpenAI, Anthropic, DeepSeek, Google Gemini, and Grok (xAI) APIs.
+
+- **Developer:** BugeStudioTeam
+- **Version:** 0.0.1
+- **Repository:** https://github.com/BugeStudioTeam/ZynoxCode
+- **License:** MIT
+
+## Features
+
+- Terminal chat interface with adaptive ASCII logo, colors, spinner, tool activity output, and markdown rendering
+- Multi-provider support: OpenAI, Anthropic, DeepSeek, Google Gemini, Grok (xAI)
+- Agentic tool loop with automatic tool execution and result chaining
+- Software development and implementation
+- Code modification and refactoring
+- Text editing and documentation writing
+- File and directory operations
+- Shell command execution with confirmation and safety checks
+- Debugging and troubleshooting
+- Testing and verification
+- Automation scripting
+- Data processing
+- Version control workflows
+- Deployment and operations commands
+- System inspection and environment detection
+- Workspace sandbox with configurable overrides
+- Configuration stored in `~/.zynoxcode/config.json`
+- Single-prompt mode for scripts and CI usage
+
+## Requirements
+
+- Node.js 18 or newer
+- npm
+
+## Install
+
+```bash
+npm install -g zynoxcode
+```
+
+Or from source:
+
+```bash
+git clone https://github.com/BugeStudioTeam/ZynoxCode.git
+cd ZynoxCode
+npm install
+npm run build
+npm link
+```
+
+## Quick Start
+
+Set an API key for one provider:
+
+```bash
+export OPENAI_API_KEY="your-key"
+```
+
+Start the interactive agent:
+
+```bash
+zynoxcode
+```
+
+Run a single prompt:
+
+```bash
+zynoxcode -p "Explain the project structure"
+```
+
+Choose a provider and model:
+
+```bash
+zynoxcode --provider deepseek --model deepseek-chat
+```
+
+## Providers
+
+| Provider | ID | Environment variables | Default model |
+| --- | --- | --- | --- |
+| OpenAI | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
+| Anthropic | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
+| DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-chat` |
+| Google Gemini | `google` | `GEMINI_API_KEY`, `GOOGLE_API_KEY` | `gemini-2.0-flash` |
+| Grok (xAI) | `grok` | `XAI_API_KEY`, `GROK_API_KEY` | `grok-3` |
+
+Keys can also be saved from the interactive session:
+
+```text
+/key openai sk-...
+/provider anthropic
+/model claude-sonnet-4-20250514
+```
+
+Saved keys are stored in `~/.zynoxcode/config.json` with file permissions `600`.
+
+## Interactive Commands
+
+| Command | Description |
+| --- | --- |
+| `/help` | Show usage and commands |
+| `/provider` | List providers and key status |
+| `/provider <name>` | Switch provider |
+| `/model` | Show current and available models |
+| `/model <name>` | Set model for the current provider |
+| `/models` | List suggested models for the current provider |
+| `/key` | Show API key status for all providers |
+| `/key <provider>` | Show key details and where to get one |
+| `/key <provider> <api_key>` | Save an API key for a provider |
+| `/config` | Show active configuration |
+| `/clear` | Clear the conversation |
+| `/sys` | Show system and environment information |
+| `/tools` | List agent tools |
+| `/cwd` | Show the workspace directory |
+| `/cwd <path>` | Change the workspace directory |
+| `/auto` | Toggle shell command auto-approval |
+| `/logo` | Reprint the banner |
+| `/version` | Show version and links |
+| `/exit`, `/quit` | Exit |
+
+## CLI Options
+
+```text
+zynoxcode [options] [prompt]
+
+-p, --prompt <text>      Run a single prompt and exit
+--provider <name>        Provider: openai, anthropic, deepseek, google, grok
+-m, --model <name>       Model name for the selected provider
+--cwd <path>             Workspace directory (defaults to current directory)
+--yolo                   Auto-approve shell command execution
+-v, --version            Print version
+-h, --help               Print help
+```
+
+## Agent Tools
+
+| Tool | Description |
+| --- | --- |
+| `read_file` | Read a file or a line range |
+| `write_file` | Create or overwrite a file |
+| `edit_file` | Replace exact text in a file |
+| `delete_path` | Delete a file or directory |
+| `move_path` | Move or rename a path |
+| `create_directory` | Create directories |
+| `list_files` | List files, optionally recursively |
+| `find_files` | Find files by glob pattern |
+| `search_files` | Search file contents with a regular expression |
+| `run_command` | Execute a shell command in the workspace |
+| `system_info` | Report OS, CPU, memory, shell, Node, and git details |
+
+File operations are restricted to the workspace directory by default. Shell commands require confirmation unless auto-approval is enabled with `--yolo`, `/auto`, or the config file. A safety policy blocks destructive commands such as filesystem wipe, disk formatting, and system shutdown patterns.
+
+## Configuration
+
+Configuration file: `~/.zynoxcode/config.json`
+
+```json
+{
+  "provider": "openai",
+  "models": {
+    "openai": "gpt-4o"
+  },
+  "apiKeys": {
+    "openai": "your-key"
+  },
+  "baseUrls": {},
+  "autoApprove": false,
+  "allowOutsideWorkspace": false
+}
+```
+
+Environment variables take effect for providers that do not have a saved key. Custom API endpoints can be configured with `baseUrls` for OpenAI-compatible gateways or proxies.
+
+## Development
+
+```bash
+npm install
+npm run build
+npm start
+```
+
+Project layout:
+
+```text
+src/cli.ts        CLI entry point and interactive commands
+src/agent.ts      Agent loop, system prompt, context management
+src/providers.ts  OpenAI-compatible, Anthropic, and Gemini API clients
+src/tools.ts      Tool definitions and workspace execution
+src/ui.ts         Terminal UI, logo, markdown rendering, readline wrapper
+src/config.ts     Configuration and key resolution
+src/system.ts     System information detection
+src/types.ts      Shared types
+src/constants.ts  App constants
+```
+
+## Links
+
+- GitHub: https://github.com/BugeStudioTeam/ZynoxCode
+- Issues: https://github.com/BugeStudioTeam/ZynoxCode/issues
+
+## License
+
+MIT License. Copyright (c) 2026 BugeStudioTeam.

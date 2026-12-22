@@ -1,0 +1,483 @@
+import { REQUEST_TIMEOUT_MS } from "./constants.js";
+import type { Message, ProviderId, ProviderMeta, ProviderReply, ProviderRuntime, ToolCall, ToolDef } from "./types.js";
+
+export const PROVIDERS: Record<ProviderId, ProviderMeta> = {
+  openai: {
+    id: "openai",
+    label: "OpenAI",
+    defaultModel: "gpt-4o",
+    models: ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "o4-mini", "o3"],
+    envKeys: ["OPENAI_API_KEY"],
+    defaultBaseUrl: "https://api.openai.com/v1",
+    keyUrl: "https://platform.openai.com/api-keys"
+  },
+  anthropic: {
+    id: "anthropic",
+    label: "Anthropic",
+    defaultModel: "claude-sonnet-4-20250514",
+    models: [
+      "claude-sonnet-4-20250514",
+      "claude-opus-4-20250514",
+      "claude-3-7-sonnet-latest",
+      "claude-3-5-sonnet-latest",
+      "claude-3-5-haiku-latest"
+    ],
+    envKeys: ["ANTHROPIC_API_KEY"],
+    defaultBaseUrl: "https://api.anthropic.com/v1",
+    keyUrl: "https://console.anthropic.com/settings/keys"
+  },
+  deepseek: {
+    id: "deepseek",
+    label: "DeepSeek",
+    defaultModel: "deepseek-chat",
+    models: ["deepseek-chat", "deepseek-reasoner"],
+    envKeys: ["DEEPSEEK_API_KEY"],
+    defaultBaseUrl: "https://api.deepseek.com/v1",
+    keyUrl: "https://platform.deepseek.com/api_keys"
+  },
+  google: {
+    id: "google",
+    label: "Google Gemini",
+    defaultModel: "gemini-2.0-flash",
+    models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"],
+    envKeys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+    defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    keyUrl: "https://aistudio.google.com/app/apikey"
+  },
+  grok: {
+    id: "grok",
+    label: "Grok (xAI)",
+    defaultModel: "grok-3",
+    models: ["grok-3", "grok-3-mini", "grok-2-1212"],
+    envKeys: ["XAI_API_KEY", "GROK_API_KEY"],
+    defaultBaseUrl: "https://api.x.ai/v1",
+    keyUrl: "https://console.x.ai"
+  }
+};
+
+export const PROVIDER_ORDER: ProviderId[] = ["openai", "anthropic", "deepseek", "google", "grok"];
+
+export function isProviderId(value: string): value is ProviderId {
+  return Object.prototype.hasOwnProperty.call(PROVIDERS, value);
+}
+
+function safeJsonParse(value: string): Record<string, unknown> {
+  if (!value || !value.trim()) {
+    return {};
+  }
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+async function requestJson(url: string, init: RequestInit, signal?: AbortSignal): Promise<unknown> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+  const onAbort = (): void => {
+    controller.abort();
+  };
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort();
+    } else {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  }
+  try {
+    const response = await fetch(url, { ...init, signal: controller.signal });
+    const text = await response.text();
+    let data: unknown = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = null;
+      }
+    }
+    if (!response.ok) {
+      const record = data && typeof data === "object" ? (data as Record<string, unknown>) : null;
+      const errorField = record?.error;
+      let message = "";
+      if (errorField && typeof errorField === "object") {
+        const m = (errorField as Record<string, unknown>).message;
+        if (typeof m === "string") {
+          message = m;
+        }
+      } else if (typeof errorField === "string") {
+        message = errorField;
+      }
+      if (!message && record && typeof record.message === "string") {
+        message = record.message;
+      }
+      if (!message) {
+        message = text || "Empty error response";
+      }
+      throw new Error(`HTTP ${response.status} ${response.statusText}: ${message.trim()}`);
+    }
+    if (data === null) {
+      throw new Error("Provider returned a non-JSON response");
+    }
+    return data;
+  } catch (error) {
+    if (signal?.aborted) {
+      throw new Error("Request cancelled");
+    }
+    if (timedOut) {
+      throw new Error(`Request timed out after ${Math.round(REQUEST_TIMEOUT_MS / 1000)}s`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
+function extractOpenAIContent(content: unknown): string {
+  if (typeof content === "string") {
+    return content;
+  }
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const part of content) {
+      if (part && typeof part === "object") {
+        const text = (part as Record<string, unknown>).text;
+        if (typeof text === "string") {
+          parts.push(text);
+        }
+      }
+    }
+    return parts.join("");
+  }
+  return "";
+}
+
+async function chatOpenAICompatible(runtime: ProviderRuntime, messages: Message[], tools: ToolDef[], signal?: AbortSignal): Promise<ProviderReply> {
+  const payloadMessages = messages.map((message) => {
+    if (message.role === "assistant") {
+      if (message.toolCalls && message.toolCalls.length > 0) {
+        return {
+          role: "assistant",
+          content: message.content || null,
+          tool_calls: message.toolCalls.map((call) => ({
+            id: call.id,
+            type: "function",
+            function: { name: call.name, arguments: call.arguments }
+          }))
+        };
+      }
+      return { role: "assistant", content: message.content };
+    }
+    if (message.role === "tool") {
+      return { role: "tool", tool_call_id: message.toolCallId ?? "", content: message.content };
+    }
+    return { role: message.role, content: message.content };
+  });
+  const body: Record<string, unknown> = {
+    model: runtime.model,
+    messages: payloadMessages
+  };
+  if (tools.length > 0) {
+    body.tools = tools.map((tool) => ({
+      type: "function",
+      function: { name: tool.name, description: tool.description, parameters: tool.parameters }
+    }));
+    body.tool_choice = "auto";
+  }
+  const data = await requestJson(
+    `${runtime.baseUrl}/chat/completions`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${runtime.apiKey}`
+      },
+      body: JSON.stringify(body)
+    },
+    signal
+  );
+  const root = data as Record<string, unknown>;
+  const choices = root.choices;
+  if (!Array.isArray(choices) || choices.length === 0) {
+    throw new Error("Provider returned no choices");
+  }
+  const choice = choices[0] as Record<string, unknown>;
+  const message = (choice.message ?? {}) as Record<string, unknown>;
+  const content = extractOpenAIContent(message.content);
+  const toolCalls: ToolCall[] = [];
+  const rawCalls = message.tool_calls;
+  if (Array.isArray(rawCalls)) {
+    rawCalls.forEach((raw, index) => {
+      const call = raw as Record<string, unknown>;
+      const fn = (call.function ?? {}) as Record<string, unknown>;
+      const name = typeof fn.name === "string" ? fn.name : "";
+      if (!name) {
+        return;
+      }
+      const args = typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments ?? {});
+      toolCalls.push({
+        id: typeof call.id === "string" && call.id ? call.id : `call_${index}_${Date.now()}`,
+        name,
+        arguments: args
+      });
+    });
+  }
+  return { content, toolCalls };
+}
+
+async function chatAnthropic(runtime: ProviderRuntime, messages: Message[], tools: ToolDef[], signal?: AbortSignal): Promise<ProviderReply> {
+  const systemParts: string[] = [];
+  const converted: Array<Record<string, unknown>> = [];
+  let lastWasToolResult = false;
+  for (const message of messages) {
+    if (message.role === "system") {
+      systemParts.push(message.content);
+      continue;
+    }
+    if (message.role === "user") {
+      converted.push({ role: "user", content: message.content });
+      lastWasToolResult = false;
+      continue;
+    }
+    if (message.role === "assistant") {
+      const blocks: Array<Record<string, unknown>> = [];
+      if (message.content && message.content.trim()) {
+        blocks.push({ type: "text", text: message.content });
+      }
+      if (message.toolCalls) {
+        for (const call of message.toolCalls) {
+          blocks.push({
+            type: "tool_use",
+            id: call.id,
+            name: call.name,
+            input: safeJsonParse(call.arguments)
+          });
+        }
+      }
+      if (blocks.length === 0) {
+        blocks.push({ type: "text", text: "(no content)" });
+      }
+      converted.push({ role: "assistant", content: blocks });
+      lastWasToolResult = false;
+      continue;
+    }
+    if (message.role === "tool") {
+      const block: Record<string, unknown> = {
+        type: "tool_result",
+        tool_use_id: message.toolCallId ?? "",
+        content: message.content
+      };
+      if (lastWasToolResult) {
+        const last = converted[converted.length - 1];
+        (last.content as Array<Record<string, unknown>>).push(block);
+      } else {
+        converted.push({ role: "user", content: [block] });
+        lastWasToolResult = true;
+      }
+    }
+  }
+  const body: Record<string, unknown> = {
+    model: runtime.model,
+    max_tokens: 8192,
+    messages: converted
+  };
+  if (systemParts.length > 0) {
+    body.system = systemParts.join("\n\n");
+  }
+  if (tools.length > 0) {
+    body.tools = tools.map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      input_schema: tool.parameters
+    }));
+  }
+  const data = await requestJson(
+    `${runtime.baseUrl}/messages`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": runtime.apiKey,
+        "anthropic-version": "2023-06-01"
+      },
+      body: JSON.stringify(body)
+    },
+    signal
+  );
+  const root = data as Record<string, unknown>;
+  const blocks = root.content;
+  if (!Array.isArray(blocks)) {
+    throw new Error("Anthropic returned an unexpected response");
+  }
+  let content = "";
+  const toolCalls: ToolCall[] = [];
+  for (const raw of blocks) {
+    const block = raw as Record<string, unknown>;
+    if (block.type === "text" && typeof block.text === "string") {
+      content += block.text;
+    } else if (block.type === "tool_use") {
+      const id = typeof block.id === "string" && block.id ? block.id : `toolu_${Date.now()}`;
+      const name = typeof block.name === "string" ? block.name : "";
+      if (name) {
+        toolCalls.push({ id, name, arguments: JSON.stringify(block.input ?? {}) });
+      }
+    }
+  }
+  return { content, toolCalls };
+}
+
+function sanitizeSchema(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sanitizeSchema);
+  }
+  if (value && typeof value === "object") {
+    const input = value as Record<string, unknown>;
+    const output: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(input)) {
+      if (key === "additionalProperties" || key === "$schema" || key === "default") {
+        continue;
+      }
+      output[key] = sanitizeSchema(entry);
+    }
+    return output;
+  }
+  return value;
+}
+
+async function chatGoogle(runtime: ProviderRuntime, messages: Message[], tools: ToolDef[], signal?: AbortSignal): Promise<ProviderReply> {
+  const systemParts: string[] = [];
+  const contents: Array<Record<string, unknown>> = [];
+  let lastWasToolResponse = false;
+  for (const message of messages) {
+    if (message.role === "system") {
+      systemParts.push(message.content);
+      continue;
+    }
+    if (message.role === "user") {
+      contents.push({ role: "user", parts: [{ text: message.content }] });
+      lastWasToolResponse = false;
+      continue;
+    }
+    if (message.role === "assistant") {
+      const parts: Array<Record<string, unknown>> = [];
+      if (message.content && message.content.trim()) {
+        parts.push({ text: message.content });
+      }
+      if (message.toolCalls) {
+        for (const call of message.toolCalls) {
+          parts.push({ functionCall: { name: call.name, args: safeJsonParse(call.arguments) } });
+        }
+      }
+      if (parts.length === 0) {
+        parts.push({ text: "(no content)" });
+      }
+      contents.push({ role: "model", parts });
+      lastWasToolResponse = false;
+      continue;
+    }
+    if (message.role === "tool") {
+      const part = {
+        functionResponse: {
+          name: message.toolName ?? "tool",
+          response: { result: message.content }
+        }
+      };
+      if (lastWasToolResponse) {
+        const last = contents[contents.length - 1];
+        (last.parts as Array<Record<string, unknown>>).push(part);
+      } else {
+        contents.push({ role: "user", parts: [part] });
+        lastWasToolResponse = true;
+      }
+    }
+  }
+  const body: Record<string, unknown> = { contents };
+  if (systemParts.length > 0) {
+    body.systemInstruction = { parts: [{ text: systemParts.join("\n\n") }] };
+  }
+  if (tools.length > 0) {
+    body.tools = [
+      {
+        functionDeclarations: tools.map((tool) => ({
+          name: tool.name,
+          description: tool.description,
+          parameters: sanitizeSchema(tool.parameters)
+        }))
+      }
+    ];
+    body.toolConfig = { functionCallingConfig: { mode: "AUTO" } };
+  }
+  const model = runtime.model.startsWith("models/") ? runtime.model : `models/${runtime.model}`;
+  const url = `${runtime.baseUrl}/${model}:generateContent?key=${encodeURIComponent(runtime.apiKey)}`;
+  const data = await requestJson(
+    url,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    },
+    signal
+  );
+  const root = data as Record<string, unknown>;
+  const promptFeedback = root.promptFeedback as Record<string, unknown> | undefined;
+  const candidates = root.candidates;
+  if (!Array.isArray(candidates) || candidates.length === 0) {
+    const blockReason = typeof promptFeedback?.blockReason === "string" ? promptFeedback.blockReason : "";
+    throw new Error(blockReason ? `Google blocked the prompt: ${blockReason}` : "Google returned no candidates");
+  }
+  const candidate = candidates[0] as Record<string, unknown>;
+  const content = (candidate.content ?? {}) as Record<string, unknown>;
+  const parts = Array.isArray(content.parts) ? content.parts : [];
+  let text = "";
+  const toolCalls: ToolCall[] = [];
+  parts.forEach((raw, index) => {
+    const part = raw as Record<string, unknown>;
+    if (typeof part.text === "string" && part.thought !== true) {
+      text += part.text;
+    }
+    const functionCall = part.functionCall as Record<string, unknown> | undefined;
+    if (functionCall && typeof functionCall.name === "string") {
+      toolCalls.push({
+        id: `gemini_${index}_${Date.now()}`,
+        name: functionCall.name,
+        arguments: JSON.stringify(functionCall.args ?? {})
+      });
+    }
+  });
+  return { content: text, toolCalls };
+}
+
+export async function chat(
+  runtime: ProviderRuntime,
+  messages: Message[],
+  tools: ToolDef[],
+  signal?: AbortSignal
+): Promise<ProviderReply> {
+  if (!runtime.apiKey) {
+    const meta = PROVIDERS[runtime.id];
+    throw new Error(
+      `Missing API key for ${meta.label}. Set ${meta.envKeys.join(" or ")} or run /key ${runtime.id} <api_key>.`
+    );
+  }
+  switch (runtime.id) {
+    case "anthropic":
+      return chatAnthropic(runtime, messages, tools, signal);
+    case "google":
+      return chatGoogle(runtime, messages, tools, signal);
+    case "openai":
+    case "deepseek":
+    case "grok":
+      return chatOpenAICompatible(runtime, messages, tools, signal);
+  }
+}

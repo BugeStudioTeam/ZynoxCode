@@ -1,0 +1,53 @@
+{
+  "name": "zynoxcode",
+  "version": "0.0.1",
+  "description": "ZynoxCode - a terminal AI coding agent with multi-provider support",
+  "type": "module",
+  "bin": {
+    "zynoxcode": "dist/cli.js",
+    "zx": "dist/cli.js"
+  },
+  "main": "dist/cli.js",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node node_modules/typescript/bin/tsc",
+    "dev": "npm run build && node dist/cli.js",
+    "start": "node dist/cli.js",
+    "prepare": "npm run build",
+    "prepublishOnly": "npm run build"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "ai",
+    "agent",
+    "coding",
+    "cli",
+    "terminal",
+    "openai",
+    "anthropic",
+    "deepseek",
+    "gemini",
+    "grok",
+    "zynoxcode"
+  ],
+  "author": "BugeStudioTeam",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BugeStudioTeam/ZynoxCode.git"
+  },
+  "homepage": "https://github.com/BugeStudioTeam/ZynoxCode#readme",
+  "bugs": {
+    "url": "https://github.com/BugeStudioTeam/ZynoxCode/issues"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  }
+}
