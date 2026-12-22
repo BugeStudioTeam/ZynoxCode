@@ -11,8 +11,6 @@
 ╚══════╝   ╚═╝   ╚═╝  ╚═══╝ ╚═════╝ ╚═╝  ╚═╝ ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝
 ```
 
-By **BugeStudioTeam** · [GitHub](https://github.com/BugeStudioTeam/ZynoxCode) · [Issues](https://github.com/BugeStudioTeam/ZynoxCode/issues) · MIT License
-
 ZynoxCode runs in your terminal as a full-screen, mouse-friendly coding agent. It can inspect the workspace, write and edit code, execute commands with approval controls, debug, test, call shell tooling, read repository skills, and keep named conversations on disk. It connects to OpenAI, Anthropic, DeepSeek, Google Gemini, and Grok.
 
 ---
