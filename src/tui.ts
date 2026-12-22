@@ -4,14 +4,16 @@ import { Agent } from "./agent.js";
 import { getRuntime, maskKey, resolveApiKey, saveConfig } from "./config.js";
 import type { StoredConfig } from "./config.js";
 import { APP_NAME, CONFIG_FILE, DEVELOPER, GITHUB_URL, VERSION } from "./constants.js";
+import { createConversationId, deleteConversation, listConversations, loadConversation, saveConversation } from "./conversations.js";
+import type { StoredConversation } from "./conversations.js";
 import { LOGO_FULL, LOGO_SMALL } from "./logo.js";
-import { isProviderId, PROVIDER_ORDER, PROVIDERS } from "./providers.js";
+import { chat, isProviderId, PROVIDER_ORDER, PROVIDERS } from "./providers.js";
 import { discoverSkills, findSkill, formatSkillDirectories, readSkillContent } from "./skills.js";
 import type { Skill } from "./skills.js";
 import { formatSystemInfo, gatherSystemInfo } from "./system.js";
 import { TOOL_DEFS } from "./tools.js";
 import type { ToolContext } from "./tools.js";
-import type { AgentUI, ConfirmDecision, FilePreview, ProviderId, ProviderRuntime, ToolResult } from "./types.js";
+import type { AgentUI, ConfirmDecision, FilePreview, Message, ProviderId, ProviderRuntime, ToolResult } from "./types.js";
 
 interface Style {
   fg?: string;
@@ -146,7 +148,8 @@ const COMMANDS: PaletteItem[] = [
   { name: "/models", description: "List models for the current provider" },
   { name: "/key", description: "Show or save API keys" },
   { name: "/config", description: "Show active configuration" },
-  { name: "/clear", description: "Clear the conversation" },
+  { name: "/new", description: "Start a new conversation" },
+  { name: "/chats", description: "Open saved conversation history" },
   { name: "/sys", description: "Show system information" },
   { name: "/tools", description: "List agent tools" },
   { name: "/cwd", description: "Show or change workspace directory" },
@@ -224,6 +227,9 @@ export class Tui implements AgentUI {
   private workspace: string;
   private autoApprove: boolean;
   private skills: Skill[] = [];
+  private conversationId = createConversationId();
+  private conversationTitle = "";
+  private conversationCreatedAt = new Date().toISOString();
   private ctx: ToolContext;
   private agent: Agent;
 
@@ -256,6 +262,7 @@ export class Tui implements AgentUI {
   private modal: Modal | null = null;
   private drag: DragState | null = null;
 
+  private titleAbort: AbortController | null = null;
   private inputBuffer = "";
   private escTimer: NodeJS.Timeout | null = null;
   private tickTimer: NodeJS.Timeout | null = null;
@@ -351,6 +358,7 @@ export class Tui implements AgentUI {
       pillActive: { fg: this.fg("#052e16", "30"), bg: this.bg("#4ade80", "48;5;40"), bold: true },
       pillWarn: { fg: this.fg("#422006", "30"), bg: this.bg("#facc15", "48;5;226"), bold: true },
       workspaceTag: { fg: this.fg("#cbd5e1", "37"), bg: panelBg, bold: true },
+      chatTag: { fg: this.fg("#f5d0fe", "97"), bg: this.bg("#4c1d95", "48;5;54"), bold: true },
       modalBg: { fg: this.fg("#e2e8f0", "37"), bg: darkBg },
       modalText: { fg: this.fg("#e2e8f0", "37"), bg: darkBg },
       modalDim: { fg: this.fg("#94a3b8", "90"), bg: darkBg },
@@ -461,6 +469,10 @@ export class Tui implements AgentUI {
       this.abortController.abort();
       this.abortController = null;
     }
+    if (this.titleAbort) {
+      this.titleAbort.abort();
+      this.titleAbort = null;
+    }
     try {
       process.stdin.setRawMode(false);
     } catch {
@@ -474,6 +486,7 @@ export class Tui implements AgentUI {
     if (this.cleanedUp) {
       return;
     }
+    this.persistConversation();
     this.cleanup();
     if (this.resolveRun) {
       const resolve = this.resolveRun;
@@ -1004,13 +1017,6 @@ export class Tui implements AgentUI {
       lines.push({ spans: this.gradientSpans(rawLine.replace(/\s+$/, "")) });
     }
     lines.push({ spans: [] });
-    lines.push({
-      spans: [
-        { text: `  ${APP_NAME} ${VERSION}`, style: this.s.accent },
-        { text: "  Terminal AI Agent", style: this.s.dim },
-        { text: `  by ${DEVELOPER}`, style: this.s.dim }
-      ]
-    });
     lines.push({ spans: [{ text: `  ${GITHUB_URL}`, style: this.s.link }] });
     lines.push({ spans: [] });
     const key = this.runtime.apiKey ? this.s.green : this.s.yellow;
@@ -1040,20 +1046,6 @@ export class Tui implements AgentUI {
         { text: "  · /skills to inspect · /settings to manage", style: this.s.dim }
       ]
     });
-    const capabilities = this.wrapWith(
-      [
-        {
-          text: "software development · code editing · text editing · file operations · shell commands · debugging · testing · automation scripting · data processing · documentation · version control · deployment · system inspection",
-          style: this.s.dim
-        }
-      ],
-      width,
-      [{ text: "  Capabilities  ", style: this.s.cyan }],
-      [{ text: "                ", style: this.s.dim }]
-    );
-    for (const lineSpans of capabilities) {
-      lines.push({ spans: lineSpans });
-    }
     if (!this.runtime.apiKey) {
       lines.push({
         spans: [
@@ -1068,7 +1060,7 @@ export class Tui implements AgentUI {
     const tips = this.wrapWith(
       [
         {
-          text: "Type a request and press Enter. Click the header controls for provider, model, auto-approve, tools, and help. Scroll with the mouse wheel, drag the transcript, or drag the scrollbar. Type / for the command palette.",
+          text: "Type a request and press Enter. Click the header controls for provider, model, auto-approve, thinking, settings, help, and new chat. Scroll with the mouse wheel, drag the transcript, or drag the scrollbar. Type / for the command palette.",
           style: this.s.dim
         }
       ],
@@ -1374,7 +1366,7 @@ export class Tui implements AgentUI {
   private renderHeader(layout: Layout): void {
     const y = 0;
     let x = 1;
-    const brandName = "◆ ZynoxCode";
+    const brandName = APP_NAME;
     const brandSpans: Span[] = [...this.gradientSpans(brandName)];
     const brandW = this.spansWidth(brandSpans);
     const brandStart = x;
@@ -1382,11 +1374,6 @@ export class Tui implements AgentUI {
       this.drawSpans(y, x, brandSpans, this.width - x);
       x += brandW;
       this.addHit(brandStart, brandStart + brandW - 1, y, () => this.openAboutModal());
-      if (x + 8 <= this.width) {
-        const versionText = ` v${VERSION}`;
-        this.drawText(y, x, versionText, this.s.dim, this.width - x);
-        x += versionText.length;
-      }
       x += 1;
     }
     const pills: Array<{ label: string; style: Style; action: () => void }> = [
@@ -1415,13 +1402,13 @@ export class Tui implements AgentUI {
       { label: "settings", style: this.s.pill, action: () => this.openSettingsModal() },
       { label: "help", style: this.s.pill, action: () => this.openHelpModal() },
       {
-        label: "clear",
+        label: "new chat",
         style: this.s.pill,
         action: () => {
           if (!this.guardIdle()) {
             return;
           }
-          this.clearConversation();
+          this.startNewConversation();
         }
       }
     ];
@@ -1444,13 +1431,27 @@ export class Tui implements AgentUI {
     for (let x = 0; x < this.width; x += 1) {
       this.putChar(y, x, "─", this.s.headerLine);
     }
-    const maxText = Math.max(10, this.width - 8);
-    const workspaceText = this.truncateText(this.workspace, maxText);
+    const workspaceBudget = Math.max(10, this.width - 28);
+    const workspaceText = this.truncateText(this.workspace, workspaceBudget);
     const spans: Span[] = [
       { text: " workspace ", style: this.s.workspaceTag },
       { text: ` ${workspaceText} `, style: this.s.workspaceTag }
     ];
-    this.drawSpans(y, 2, spans, this.width - 2, this.s.workspaceTag);
+    const used = this.drawSpans(y, 2, spans, this.width - 2, this.s.workspaceTag);
+    const title = this.conversationTitle || "New Chat";
+    const x = 2 + used + 1;
+    const remaining = this.width - x - 2;
+    if (remaining >= 12) {
+      const titleText = this.truncateText(title, Math.max(4, remaining - 8));
+      const titleSpans: Span[] = [
+        { text: " chat ", style: this.s.chatTag },
+        { text: ` ${titleText} `, style: this.s.chatTag }
+      ];
+      const width = this.drawSpans(y, x, titleSpans, this.width - x - 1);
+      if (width > 0) {
+        this.addHit(x, x + width - 1, y, () => this.openChatsModal());
+      }
+    }
   }
 
   private renderTranscript(layout: Layout): void {
@@ -2300,6 +2301,13 @@ export class Tui implements AgentUI {
       "  Type a request and press Enter. ZynoxCode can inspect files, edit code, run commands,",
       "  debug issues, run tests, write documentation, and operate on the workspace.",
       "",
+      "CONVERSATIONS",
+      "  Chats are saved automatically under the user config directory.",
+      "  The first message triggers AI title generation for the conversation.",
+      "  Click the header new chat pill or use /new to start a fresh conversation.",
+      "  Click the chat title in the workspace row or use /chats to open saved chats.",
+      "  Saved conversations restore messages, thinking blocks, tool output, and file previews.",
+      "",
       "KEYBOARD",
       "  Enter              Send message or run command",
       "  Tab                Complete selected slash command",
@@ -2313,8 +2321,8 @@ export class Tui implements AgentUI {
       "  Ctrl+W             Delete previous word",
       "",
       "THINKING AND FILE PREVIEWS",
-      "  Reasoning models display a Thinking block before the answer or tool step.",
-      "  Thinking content streams live and can be fully expanded by clicking the block.",
+      "  Reasoning models display a collapsed Thinking block before the answer or tool step.",
+      "  Click the Thinking block to expand the full reasoning in gray italic text.",
       "  File edits display a ± path preview with +additions and -deletions and diff lines.",
       "  Responses, tool calls, and file previews stream step by step as they happen.",
       "  Click a Thinking or tool entry to expand or collapse its details.",
@@ -2323,10 +2331,11 @@ export class Tui implements AgentUI {
       "SHELL COMMAND CONFIRMATION",
       "  Command prompts offer No, Yes, and Always Allow.",
       "  Always Allow permits shell commands for the current conversation only and is not saved.",
-      "  It resets when the conversation is cleared or a new session starts.",
+      "  It resets when a new conversation starts or a new session starts.",
       "",
       "MOUSE",
-      "  Click header controls   Provider, model, auto-approve, thinking, settings, help, clear",
+      "  Click header controls   Provider, model, auto-approve, thinking, settings, help, new chat",
+      "  Click chat title        Open saved conversation history",
       "  Mouse wheel             Scroll conversation or modal text",
       "  Drag transcript         Slide the conversation up and down",
       "  Drag scrollbar          Jump and slide through the conversation",
@@ -2343,7 +2352,8 @@ export class Tui implements AgentUI {
       "",
       "SETTINGS PAGE",
       "  Open /settings or click the settings header pill to manage provider, model, thinking,",
-      "  auto-approve, session Always Allow, workspace, API keys, skills, tools, and system info.",
+      "  auto-approve, session Always Allow, workspace, conversations, API keys, skills, tools,",
+      "  and system info.",
       "",
       "COMMANDS",
       ...COMMANDS.map((command) => `  ${command.name.padEnd(12)} ${command.description}`),
@@ -2352,6 +2362,7 @@ export class Tui implements AgentUI {
       "  Type / to open the clickable command palette.",
       "  Use /key <provider> <api_key> to save an API key.",
       "  Use /provider and /model for pickers.",
+      "  Use /chats for saved conversations and /new for a fresh chat.",
       "  Click the ZynoxCode brand in the header for about information."
     ];
     this.openTextModal("Help", lines);
@@ -2401,6 +2412,7 @@ export class Tui implements AgentUI {
       `Approve    ${this.autoApprove ? "auto" : "confirm"}${this.sessionAlwaysAllow ? " · session Always Allow" : ""}`,
       `Thinking   ${this.runtime.thinking ? "enabled" : "disabled"}`,
       `Skills     ${this.skills.length} loaded`,
+      `Chat       ${this.conversationTitle || "New Chat"} (${this.conversationId})`,
       `Config     ${CONFIG_FILE}`,
       `Platform   ${process.platform} ${process.arch}`,
       `Node       ${process.version}`
@@ -2454,6 +2466,7 @@ export class Tui implements AgentUI {
         "warning"
       );
     }
+    this.persistConversation();
   }
 
   private async setModel(model: string): Promise<void> {
@@ -2466,6 +2479,7 @@ export class Tui implements AgentUI {
     this.agent.updateRuntime(this.runtime);
     this.invalidateAllBanners();
     this.addSystem(`Model set to ${model}`, "success");
+    this.persistConversation();
   }
 
   private async saveKey(target: ProviderId, key: string): Promise<void> {
@@ -2517,6 +2531,7 @@ export class Tui implements AgentUI {
     this.agent.setWorkspace(resolved);
     this.ctx.root = resolved;
     this.reloadSkills();
+    this.persistConversation();
     this.addSystem(`Workspace changed to ${resolved} · ${this.skills.length} skills loaded`, "success");
   }
 
@@ -2663,6 +2678,14 @@ export class Tui implements AgentUI {
         }
       },
       {
+        id: "chats",
+        label: "Conversations",
+        detail: `${listConversations().length} saved · open chat history`,
+        action: () => {
+          this.openChatsModal();
+        }
+      },
+      {
         id: "keys",
         label: "API Keys",
         detail: "View and save provider keys",
@@ -2721,14 +2744,320 @@ export class Tui implements AgentUI {
     this.render();
   }
 
-  private clearConversation(): void {
+  private serializeTranscript(): unknown[] {
+    return this.transcript.map((block) => {
+      const record: Record<string, unknown> = {
+        id: block.id,
+        kind: block.kind,
+        expanded: block.expanded === true
+      };
+      if (block.text !== undefined) {
+        record.text = block.text;
+      }
+      if (block.label !== undefined) {
+        record.label = block.label;
+      }
+      if (block.tone !== undefined) {
+        record.tone = block.tone;
+      }
+      if (block.toolName !== undefined) {
+        record.toolName = block.toolName;
+      }
+      if (block.toolSummary !== undefined) {
+        record.toolSummary = block.toolSummary;
+      }
+      if (block.toolResultSummary !== undefined) {
+        record.toolResultSummary = block.toolResultSummary;
+      }
+      if (block.toolOk !== undefined) {
+        record.toolOk = block.toolOk;
+      }
+      if (block.toolContent !== undefined) {
+        record.toolContent = block.toolContent;
+      }
+      if (block.toolPendingLabel !== undefined) {
+        record.toolPendingLabel = block.toolPendingLabel;
+      }
+      if (block.toolPreview !== undefined) {
+        record.toolPreview = block.toolPreview;
+      }
+      return record;
+    });
+  }
+
+  private deserializeTranscript(raw: unknown): Block[] {
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    const blocks: Block[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") {
+        continue;
+      }
+      const record = item as Record<string, unknown>;
+      const kind = record.kind;
+      if (
+        kind !== "banner" &&
+        kind !== "user" &&
+        kind !== "thinking" &&
+        kind !== "assistant" &&
+        kind !== "tool" &&
+        kind !== "system"
+      ) {
+        continue;
+      }
+      const block: Block = { id: 0, kind, version: 1, toolPending: false };
+      if (typeof record.text === "string") {
+        block.text = record.text;
+      }
+      if (typeof record.label === "string") {
+        block.label = record.label;
+      }
+      if (record.tone === "info" || record.tone === "success" || record.tone === "warning" || record.tone === "error") {
+        block.tone = record.tone;
+      }
+      if (typeof record.toolName === "string") {
+        block.toolName = record.toolName;
+      }
+      if (typeof record.toolSummary === "string") {
+        block.toolSummary = record.toolSummary;
+      }
+      if (typeof record.toolResultSummary === "string") {
+        block.toolResultSummary = record.toolResultSummary;
+      }
+      if (typeof record.toolOk === "boolean") {
+        block.toolOk = record.toolOk;
+      }
+      if (typeof record.toolContent === "string") {
+        block.toolContent = record.toolContent;
+      }
+      if (typeof record.toolPendingLabel === "string") {
+        block.toolPendingLabel = record.toolPendingLabel;
+      }
+      if (typeof record.expanded === "boolean") {
+        block.expanded = record.expanded;
+      }
+      if (record.toolPreview && typeof record.toolPreview === "object") {
+        const preview = record.toolPreview as Record<string, unknown>;
+        if (
+          typeof preview.path === "string" &&
+          typeof preview.diff === "string" &&
+          (preview.kind === "create" || preview.kind === "modify" || preview.kind === "delete")
+        ) {
+          block.toolPreview = {
+            path: preview.path,
+            kind: preview.kind,
+            diff: preview.diff,
+            additions: typeof preview.additions === "number" ? preview.additions : 0,
+            deletions: typeof preview.deletions === "number" ? preview.deletions : 0
+          };
+        }
+      }
+      blocks.push(block);
+    }
+    blocks.forEach((block, index) => {
+      block.id = index + 1;
+    });
+    this.nextBlockId = blocks.length + 1;
+    return blocks;
+  }
+
+  private persistConversation(): void {
+    if (this.agent.historyLength() === 0) {
+      return;
+    }
+    const record: StoredConversation = {
+      id: this.conversationId,
+      title: this.conversationTitle,
+      createdAt: this.conversationCreatedAt,
+      updatedAt: new Date().toISOString(),
+      provider: this.currentProvider,
+      model: this.runtime.model,
+      workspace: this.workspace,
+      messages: this.agent.getHistory(),
+      transcript: this.serializeTranscript()
+    };
+    saveConversation(record);
+  }
+
+  private fallbackConversationTitle(text: string): string {
+    const clean = text.replace(/\s+/g, " ").trim();
+    return clean ? clean.slice(0, 48) : "New Chat";
+  }
+
+  private cleanConversationTitle(raw: string): string {
+    let title = raw
+      .replace(/\r?\n/g, " ")
+      .replace(/^title\s*:\s*/i, "")
+      .replace(/^["'`]+|["'`]+$/g, "")
+      .replace(/[.!?]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (title.length > 64) {
+      title = `${title.slice(0, 61).trim()}...`;
+    }
+    return title;
+  }
+
+  private async generateConversationTitle(firstMessage: string): Promise<void> {
+    const convId = this.conversationId;
+    if (this.titleAbort) {
+      this.titleAbort.abort();
+    }
+    const controller = new AbortController();
+    this.titleAbort = controller;
+    let title = "";
+    try {
+      const titleRuntime: ProviderRuntime = { ...this.runtime, thinking: false };
+      const reply = await chat(
+        titleRuntime,
+        [
+          {
+            role: "system",
+            content:
+              "You create concise conversation titles. Reply with only a short title in English, 2 to 6 words, no quotes, no trailing punctuation."
+          },
+          {
+            role: "user",
+            content: `Create a short title for a conversation that starts with this message:\n\n${firstMessage}`
+          }
+        ],
+        [],
+        controller.signal
+      );
+      title = this.cleanConversationTitle(reply.content);
+    } catch {
+      title = "";
+    } finally {
+      if (this.titleAbort === controller) {
+        this.titleAbort = null;
+      }
+    }
+    if (this.conversationId !== convId) {
+      return;
+    }
+    if (!title) {
+      title = this.fallbackConversationTitle(firstMessage);
+    }
+    this.conversationTitle = title;
+    this.persistConversation();
+    this.render();
+  }
+
+  private startNewConversation(skipPersist = false): void {
+    if (this.busy) {
+      this.addSystem("Agent is working. Please wait or cancel before starting a new chat.", "warning");
+      return;
+    }
+    if (!skipPersist) {
+      this.persistConversation();
+    }
+    if (this.titleAbort) {
+      this.titleAbort.abort();
+      this.titleAbort = null;
+    }
     this.agent.clear();
     this.sessionAlwaysAllow = false;
     this.syncAutoApprove();
+    this.conversationId = createConversationId();
+    this.conversationTitle = "";
+    this.conversationCreatedAt = new Date().toISOString();
     this.transcript = [this.makeBlock({ kind: "banner" })];
-    this.addSystem("Conversation cleared", "success");
     this.followBottom = true;
     this.scrollTop = 0;
+    this.totalLines = 0;
+    this.render();
+  }
+
+  private loadConversationById(id: string): void {
+    if (this.busy) {
+      this.addSystem("Agent is working. Please wait or cancel before switching conversations.", "warning");
+      return;
+    }
+    const record = loadConversation(id);
+    if (!record) {
+      this.addSystem("Conversation not found or could not be read.", "error");
+      return;
+    }
+    this.persistConversation();
+    if (this.titleAbort) {
+      this.titleAbort.abort();
+      this.titleAbort = null;
+    }
+    this.agent.clear();
+    this.sessionAlwaysAllow = false;
+    this.syncAutoApprove();
+    this.conversationId = record.id;
+    this.conversationTitle = record.title || "New Chat";
+    this.conversationCreatedAt = record.createdAt || new Date().toISOString();
+    this.agent.setHistory(record.messages as Message[]);
+    const blocks = this.deserializeTranscript(record.transcript);
+    this.transcript = blocks.length > 0 ? blocks : [this.makeBlock({ kind: "banner" })];
+    if (record.workspace && fs.existsSync(record.workspace) && fs.statSync(record.workspace).isDirectory()) {
+      this.workspace = record.workspace;
+      this.agent.setWorkspace(this.workspace);
+      this.ctx.root = this.workspace;
+      this.reloadSkills();
+    }
+    if (record.provider && isProviderId(record.provider)) {
+      this.currentProvider = record.provider;
+      this.runtime = getRuntime(this.config, record.provider, record.model || undefined);
+      this.agent.updateRuntime(this.runtime);
+      this.invalidateAllBanners();
+    }
+    this.followBottom = true;
+    this.scrollTop = 0;
+    this.render();
+  }
+
+  private openChatsModal(): void {
+    const summaries = listConversations();
+    const options: ModalOption[] = [
+      {
+        id: "new-chat",
+        label: "New Chat",
+        detail: "Start a fresh conversation",
+        action: () => {
+          this.startNewConversation();
+        }
+      }
+    ];
+    for (const summary of summaries) {
+      const current = summary.id === this.conversationId;
+      const when = summary.updatedAt ? summary.updatedAt.replace("T", " ").slice(0, 16) : "";
+      const detailParts = [when, `${summary.messageCount} msg${summary.messageCount === 1 ? "" : "s"}`, summary.model].filter(
+        (part) => Boolean(part)
+      );
+      options.push({
+        id: summary.id,
+        label: `${summary.title || "New Chat"}${current ? " (current)" : ""}`,
+        detail: detailParts.join(" · "),
+        action: () => {
+          if (summary.id !== this.conversationId) {
+            this.loadConversationById(summary.id);
+          }
+        }
+      });
+    }
+    if (this.agent.historyLength() > 0) {
+      options.push({
+        id: "delete-current",
+        label: "Delete Current Conversation",
+        detail: "Remove the saved conversation from disk",
+        action: () => {
+          deleteConversation(this.conversationId);
+          this.startNewConversation(true);
+        }
+      });
+    }
+    this.modal = {
+      type: "options",
+      title: `Conversations (${summaries.length})`,
+      options,
+      selected: 0,
+      scroll: 0
+    };
+    this.render();
   }
 
   private async handleSlash(raw: string): Promise<void> {
@@ -2799,10 +3128,11 @@ export class Tui implements AgentUI {
         this.openToolsModal();
         return;
       case "clear":
-        if (!this.guardIdle()) {
-          return;
-        }
-        this.clearConversation();
+      case "new":
+        this.startNewConversation();
+        return;
+      case "chats":
+        this.openChatsModal();
         return;
       case "cwd": {
         if (rest.length === 0) {
@@ -2958,7 +3288,14 @@ export class Tui implements AgentUI {
       return;
     }
     this.followBottom = true;
-    await this.runAgent(text);
+    const firstMessage = this.agent.historyLength() === 0;
+    const runPromise = this.runAgent(text);
+    if (firstMessage) {
+      void this.generateConversationTitle(text);
+    }
+    this.persistConversation();
+    await runPromise;
+    this.persistConversation();
   }
 
   private async runAgent(input: string): Promise<void> {

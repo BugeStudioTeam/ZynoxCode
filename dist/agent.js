@@ -186,6 +186,23 @@ export class Agent {
     clear() {
         this.history = [];
     }
+    getHistory() {
+        try {
+            return JSON.parse(JSON.stringify(this.history));
+        }
+        catch {
+            return [];
+        }
+    }
+    setHistory(messages) {
+        try {
+            const cloned = JSON.parse(JSON.stringify(messages));
+            this.history = Array.isArray(cloned) ? cloned : [];
+        }
+        catch {
+            this.history = [];
+        }
+    }
     historyLength() {
         return this.history.length;
     }

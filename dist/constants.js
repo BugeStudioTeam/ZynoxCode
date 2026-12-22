@@ -6,6 +6,7 @@ export const DEVELOPER = "BugeStudioTeam";
 export const GITHUB_URL = "https://github.com/BugeStudioTeam/ZynoxCode";
 export const CONFIG_DIR = path.join(os.homedir(), ".zynoxcode");
 export const CONFIG_FILE = path.join(CONFIG_DIR, "config.json");
+export const CONVERSATIONS_DIR = path.join(CONFIG_DIR, "conversations");
 export const MAX_TOOL_OUTPUT = 30000;
 export const MAX_CONTEXT_MESSAGES = 80;
 export const MAX_CONTEXT_CHARS = 240000;

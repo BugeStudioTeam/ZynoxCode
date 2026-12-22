@@ -18,7 +18,8 @@ ZynoxCode is a terminal AI coding agent built with TypeScript. It provides a ful
 - File change previews: unified diffs with line counts, additions, deletions, hunk headers, and collapsible full diff view for writes, edits, and deletions
 - Shell command confirmation with three choices: No, Yes, and Always Allow for the current conversation
 - Skills support: discovers `SKILL.md` files, lists them to the agent, and loads their instructions through the `load_skill` tool
-- Settings page with clickable rows for provider, model, thinking, command approval, workspace, API keys, skills, tools, system information, and configuration
+- Settings page with clickable rows for provider, model, thinking, command approval, workspace, conversations, API keys, skills, tools, system information, and configuration
+- Conversation storage: chats are saved automatically with messages, thinking blocks, tool output, and file previews, named by AI from the first message
 - Multi-provider support: OpenAI, Anthropic, DeepSeek, Google Gemini, Grok (xAI)
 - Agentic tool loop with automatic tool execution and result chaining
 - Software development and implementation
@@ -45,10 +46,32 @@ ZynoxCode is a terminal AI coding agent built with TypeScript. It provides a ful
 ## Install
 
 ```bash
-npm install -g zynoxcode
+npm install zynoxcode
+zynoxcode
 ```
 
-Or from source:
+A local install runs a postinstall step that places `zynoxcode` and `zx` command launchers in the first writable PATH directory it finds, preferring `~/.local/bin`, `~/.npm-global/bin`, then `~/bin`. The launcher uses the portable shell wrapper at `bin/zynoxcode`, so no global install is required.
+
+Global install is also supported:
+
+```bash
+npm install -g zynoxcode
+zynoxcode
+```
+
+If install scripts are disabled in your npm configuration (for example `ignore-scripts=true`), enable them for this package:
+
+```bash
+npm install zynoxcode --allow-scripts=zynoxcode
+```
+
+Or run it without a launcher:
+
+```bash
+npx zynoxcode
+```
+
+From source:
 
 ```bash
 git clone https://github.com/BugeStudioTeam/ZynoxCode.git
@@ -116,7 +139,8 @@ Clickable controls:
 - Think pill: toggle model thinking and reasoning display
 - Settings pill: open the settings page
 - Help pill: open the help modal
-- Clear pill: clear the conversation
+- New chat pill: start a fresh conversation while keeping saved chats
+- Chat title: click the conversation tag in the workspace row to open saved chats
 - Brand label: open the about dialog
 - Thinking entries: click to expand or collapse gray reasoning text
 - Tool entries: click to expand or collapse tool output and file diff previews
@@ -166,7 +190,7 @@ Shell command confirmation:
 - When a shell command needs approval, the confirmation dialog offers `No`, `Yes`, and `Always Allow`.
 - `Always Allow` (or pressing `a`, or answering `a` in non-TTY mode) approves shell commands for the current conversation only.
 - Session Always Allow is not written to the configuration file. The header shows `auto:session` while it is active.
-- Session Always Allow resets when the conversation is cleared with `/clear` or when a new session starts.
+- Session Always Allow resets when a new conversation starts with `/new`, the `new chat` pill, `/clear`, or when a new session starts.
 - Persisted auto-approval remains available through `/auto`, the `auto` header pill, the `--yolo` flag, or `autoApprove` in the config file.
 
 When input is not a TTY, or when using `-p`, ZynoxCode falls back to a line-based terminal interface so piping and scripts continue to work.
@@ -209,6 +233,7 @@ Open the settings page with `/settings` or by clicking the `settings` pill in th
 - Persisted command auto-approval
 - Session Always Allow toggle
 - Workspace information
+- Conversations history and current chat management
 - API keys
 - Skills browser and reload
 - Tools reference
@@ -217,6 +242,17 @@ Open the settings page with `/settings` or by clicking the `settings` pill in th
 - About dialog
 
 Toggling a setting updates the configuration and returns to the settings page.
+
+## Conversation Storage
+
+Conversations are stored automatically as JSON files under `~/.zynoxcode/conversations/`.
+
+- Each conversation stores its title, timestamps, provider, model, workspace, message history, and transcript blocks including thinking, tool output, and file diff previews.
+- The first user message triggers an AI-generated short title for the conversation. If the title request fails, the first message is used as a fallback title.
+- Use the `new chat` pill in the header, `/new`, or `/clear` to start a fresh conversation. The previous conversation remains saved.
+- Click the chat title tag in the workspace row, use `/chats`, or open the Conversations row in `/settings` to browse and restore saved conversations.
+- The chat history modal can also delete the current conversation from disk.
+- Starting a new session opens a fresh chat; saved conversations remain available through `/chats`.
 
 ## Interactive Commands
 
@@ -232,7 +268,9 @@ Toggling a setting updates the configuration and returns to the settings page.
 | `/key <provider>` | Show key details and where to get one |
 | `/key <provider> <api_key>` | Save an API key for a provider |
 | `/config` | Show active configuration |
-| `/clear` | Clear the conversation |
+| `/new` | Start a new conversation |
+| `/clear` | Alias for starting a new conversation |
+| `/chats` | Open saved conversation history |
 | `/sys` | Show system and environment information |
 | `/tools` | List agent tools |
 | `/cwd` | Show the workspace directory |
@@ -319,6 +357,7 @@ src/tui.ts        Fullscreen terminal UI with mouse, modals, scrolling, and comm
 src/ui.ts         Line-based terminal UI and readline wrapper for non-TTY mode
 src/diff.ts       Unified diff generation for file change previews
 src/skills.ts     Skill discovery, frontmatter parsing, and loading
+src/conversations.ts  Conversation persistence and listing
 src/logo.ts       ASCII logos
 src/config.ts     Configuration and key resolution
 src/system.ts     System information detection

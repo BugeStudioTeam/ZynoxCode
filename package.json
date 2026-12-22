@@ -4,12 +4,14 @@
   "description": "ZynoxCode - a terminal AI coding agent with multi-provider support",
   "type": "module",
   "bin": {
-    "zynoxcode": "dist/cli.js",
-    "zx": "dist/cli.js"
+    "zynoxcode": "bin/zynoxcode",
+    "zx": "bin/zynoxcode"
   },
   "main": "dist/cli.js",
   "files": [
+    "bin",
     "dist",
+    "scripts",
     "README.md",
     "LICENSE"
   ],
@@ -17,6 +19,8 @@
     "build": "node node_modules/typescript/bin/tsc",
     "dev": "npm run build && node dist/cli.js",
     "start": "node dist/cli.js",
+    "postinstall": "node scripts/postinstall.mjs",
+    "preuninstall": "node scripts/preuninstall.mjs",
     "prepare": "npm run build",
     "prepublishOnly": "npm run build"
   },

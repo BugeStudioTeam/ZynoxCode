@@ -201,6 +201,23 @@ export class Agent {
     this.history = [];
   }
 
+  getHistory(): Message[] {
+    try {
+      return JSON.parse(JSON.stringify(this.history)) as Message[];
+    } catch {
+      return [];
+    }
+  }
+
+  setHistory(messages: Message[]): void {
+    try {
+      const cloned = JSON.parse(JSON.stringify(messages)) as Message[];
+      this.history = Array.isArray(cloned) ? cloned : [];
+    } catch {
+      this.history = [];
+    }
+  }
+
   historyLength(): number {
     return this.history.length;
   }

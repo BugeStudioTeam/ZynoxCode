@@ -1,0 +1,32 @@
+#!/bin/sh
+SELF="$0"
+while [ -L "$SELF" ]; do
+  LINK=$(readlink "$SELF")
+  case "$LINK" in
+    /*) SELF="$LINK" ;;
+    *) SELF="$(dirname "$SELF")/$LINK" ;;
+  esac
+done
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
+CLI="$SCRIPT_DIR/../dist/cli.js"
+NODE_BIN=""
+if command -v node >/dev/null 2>&1; then
+  NODE_BIN=$(command -v node)
+fi
+if [ -z "$NODE_BIN" ]; then
+  for CANDIDATE in "${PREFIX:-}/bin/node" /data/data/com.termux/files/usr/bin/node /usr/local/bin/node /usr/bin/node; do
+    if [ -n "$CANDIDATE" ] && [ -x "$CANDIDATE" ]; then
+      NODE_BIN="$CANDIDATE"
+      break
+    fi
+  done
+fi
+if [ -z "$NODE_BIN" ]; then
+  echo "zynoxcode: Node.js was not found. Install Node.js 18 or newer." >&2
+  exit 127
+fi
+if [ ! -f "$CLI" ]; then
+  echo "zynoxcode: build output not found. Run npm run build." >&2
+  exit 127
+fi
+exec "$NODE_BIN" "$CLI" "$@"
