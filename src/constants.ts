@@ -2,7 +2,6 @@ import os from "node:os";
 import path from "node:path";
 
 export const APP_NAME = "ZynoxCode";
-export const VERSION = "0.0.1";
 export const DEVELOPER = "BugeStudioTeam";
 export const GITHUB_URL = "https://github.com/BugeStudioTeam/ZynoxCode";
 

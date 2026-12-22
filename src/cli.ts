@@ -12,7 +12,7 @@ import {
   saveConfig
 } from "./config.js";
 import type { StoredConfig } from "./config.js";
-import { APP_NAME, CONFIG_FILE, DEVELOPER, GITHUB_URL, VERSION } from "./constants.js";
+import { APP_NAME, CONFIG_FILE, DEVELOPER, GITHUB_URL } from "./constants.js";
 import { isProviderId, PROVIDER_ORDER, PROVIDERS } from "./providers.js";
 import { discoverSkills, formatSkillDirectories } from "./skills.js";
 import type { Skill } from "./skills.js";
@@ -22,6 +22,14 @@ import type { ToolContext } from "./tools.js";
 import { Tui } from "./tui.js";
 import type { ProviderId, ProviderRuntime } from "./types.js";
 import { TerminalUI } from "./ui.js";
+import { getAppVersion } from "./version.js";
+
+process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+  if (error.code === "EPIPE") {
+    process.exit(0);
+  }
+  throw error;
+});
 
 interface CliOptions {
   prompt?: string;
@@ -33,8 +41,9 @@ interface CliOptions {
   showVersion: boolean;
 }
 
-const HELP_TEXT = [
-  `${APP_NAME} v${VERSION} - Terminal AI coding agent by ${DEVELOPER}`,
+function buildHelpText(): string {
+  return [
+    `${APP_NAME} v${getAppVersion()} - Terminal AI coding agent by ${DEVELOPER}`,
   GITHUB_URL,
   "",
   "Usage",
@@ -56,9 +65,10 @@ const HELP_TEXT = [
   "  GEMINI_API_KEY           Google Gemini (or GOOGLE_API_KEY)",
   "  XAI_API_KEY              Grok / xAI (or GROK_API_KEY)",
   "",
-  "Interactive commands",
-  "  /help  /provider  /model  /models  /key  /config  /settings  /clear  /sys  /tools  /skills  /cwd  /auto  /think  /logo  /version  /exit"
-].join("\n");
+    "Interactive commands",
+    "  /help  /provider  /model  /models  /key  /config  /settings  /clear  /sys  /tools  /skills  /cwd  /auto  /think  /logo  /version  /exit"
+  ].join("\n");
+}
 
 function parseArgs(argv: string[]): CliOptions {
   const options: CliOptions = {
@@ -142,7 +152,7 @@ function keyStatus(config: StoredConfig, provider: ProviderId): string {
 }
 
 function printHelp(ui: TerminalUI): void {
-  ui.printBlock("Help", HELP_TEXT);
+  ui.printBlock("Help", buildHelpText());
 }
 
 function printProviderList(ui: TerminalUI, config: StoredConfig, current: ProviderId): void {
@@ -169,7 +179,7 @@ async function main(): Promise<void> {
   }
   const ui = new TerminalUI();
   if (options.showVersion) {
-    ui.line(`${APP_NAME} ${VERSION}`);
+    ui.line(`${APP_NAME} ${getAppVersion()}`);
     return;
   }
   if (options.showHelp) {
@@ -486,7 +496,7 @@ async function main(): Promise<void> {
           ui.printBanner();
           break;
         case "version":
-          ui.printInfo(`${APP_NAME} ${VERSION} · ${DEVELOPER} · ${GITHUB_URL}`);
+          ui.printInfo(`${APP_NAME} ${getAppVersion()} · ${DEVELOPER} · ${GITHUB_URL}`);
           break;
         default:
           ui.printError(`Unknown command: /${command}. Type /help for the command list.`);

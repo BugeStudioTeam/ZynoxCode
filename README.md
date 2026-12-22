@@ -3,7 +3,7 @@
 ZynoxCode is a terminal AI coding agent built with TypeScript. It provides a full chat interface in your terminal and can work with OpenAI, Anthropic, DeepSeek, Google Gemini, and Grok (xAI) APIs.
 
 - **Developer:** BugeStudioTeam
-- **Version:** 0.0.1
+- **Version:** resolved at runtime from `package-lock.json`, falling back to `package.json`
 - **Repository:** https://github.com/BugeStudioTeam/ZynoxCode
 - **License:** MIT
 

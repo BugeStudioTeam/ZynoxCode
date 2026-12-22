@@ -1,4 +1,5 @@
-import { APP_NAME, DEVELOPER, GITHUB_URL, MAX_AGENT_STEPS, MAX_CONTEXT_CHARS, MAX_CONTEXT_MESSAGES, VERSION } from "./constants.js";
+import { APP_NAME, DEVELOPER, GITHUB_URL, MAX_AGENT_STEPS, MAX_CONTEXT_CHARS, MAX_CONTEXT_MESSAGES } from "./constants.js";
+import { getAppVersion } from "./version.js";
 import { chat } from "./providers.js";
 import { formatSystemInfo, gatherSystemInfo } from "./system.js";
 import { describeToolProgress, executeTool, summarizeToolArguments, TOOL_DEFS } from "./tools.js";
@@ -228,7 +229,7 @@ export class Agent {
     }
     buildSystemPrompt() {
         const rules = [
-            `You are ${APP_NAME} v${VERSION}, a terminal AI coding agent created by ${DEVELOPER}.`,
+            `You are ${APP_NAME} v${getAppVersion()}, a terminal AI coding agent created by ${DEVELOPER}.`,
             `Repository: ${GITHUB_URL}`,
             "",
             "You are an autonomous software engineering agent operating inside a local workspace. Your capabilities include:",

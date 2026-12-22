@@ -1,6 +1,7 @@
 import readline from "node:readline";
-import { APP_NAME, DEVELOPER, GITHUB_URL, VERSION } from "./constants.js";
+import { APP_NAME, DEVELOPER, GITHUB_URL } from "./constants.js";
 import { LOGO_FULL, LOGO_SMALL } from "./logo.js";
+import { getAppVersion } from "./version.js";
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 function hexToRgb(hex) {
     const value = hex.replace("#", "");
@@ -98,7 +99,7 @@ export class TerminalUI {
     }
     printWelcome(info) {
         this.line();
-        this.line(`  ${this.bold(this.gradientText(`${APP_NAME} ${VERSION}`))}  ${this.dim("Terminal AI Agent")}`);
+        this.line(`  ${this.bold(this.gradientText(`${APP_NAME} ${getAppVersion()}`))}  ${this.dim("Terminal AI Agent")}`);
         this.line(`  ${this.dim(`by ${DEVELOPER}`)}  ${this.dim("·")}  ${this.dim(GITHUB_URL)}`);
         this.line();
         const keyLabel = info.keySet ? this.green("configured") : this.yellow("missing");

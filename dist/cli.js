@@ -3,39 +3,48 @@ import fs from "node:fs";
 import path from "node:path";
 import { Agent } from "./agent.js";
 import { detectProvider, envApiKey, getRuntime, loadConfig, maskKey, resolveApiKey, saveConfig } from "./config.js";
-import { APP_NAME, CONFIG_FILE, DEVELOPER, GITHUB_URL, VERSION } from "./constants.js";
+import { APP_NAME, CONFIG_FILE, DEVELOPER, GITHUB_URL } from "./constants.js";
 import { isProviderId, PROVIDER_ORDER, PROVIDERS } from "./providers.js";
 import { discoverSkills, formatSkillDirectories } from "./skills.js";
 import { formatSystemInfo, gatherSystemInfo } from "./system.js";
 import { TOOL_DEFS } from "./tools.js";
 import { Tui } from "./tui.js";
 import { TerminalUI } from "./ui.js";
-const HELP_TEXT = [
-    `${APP_NAME} v${VERSION} - Terminal AI coding agent by ${DEVELOPER}`,
-    GITHUB_URL,
-    "",
-    "Usage",
-    `  ${APP_NAME.toLowerCase()} [options] [prompt]`,
-    "",
-    "Options",
-    "  -p, --prompt <text>      Run a single prompt and exit",
-    "  --provider <name>        Provider: openai, anthropic, deepseek, google, grok",
-    "  -m, --model <name>       Model name for the selected provider",
-    "  --cwd <path>             Workspace directory (defaults to current directory)",
-    "  --yolo                   Auto-approve shell command execution",
-    "  -v, --version            Print version",
-    "  -h, --help               Print this help",
-    "",
-    "Environment",
-    "  OPENAI_API_KEY           OpenAI",
-    "  ANTHROPIC_API_KEY        Anthropic",
-    "  DEEPSEEK_API_KEY         DeepSeek",
-    "  GEMINI_API_KEY           Google Gemini (or GOOGLE_API_KEY)",
-    "  XAI_API_KEY              Grok / xAI (or GROK_API_KEY)",
-    "",
-    "Interactive commands",
-    "  /help  /provider  /model  /models  /key  /config  /settings  /clear  /sys  /tools  /skills  /cwd  /auto  /think  /logo  /version  /exit"
-].join("\n");
+import { getAppVersion } from "./version.js";
+process.stdout.on("error", (error) => {
+    if (error.code === "EPIPE") {
+        process.exit(0);
+    }
+    throw error;
+});
+function buildHelpText() {
+    return [
+        `${APP_NAME} v${getAppVersion()} - Terminal AI coding agent by ${DEVELOPER}`,
+        GITHUB_URL,
+        "",
+        "Usage",
+        `  ${APP_NAME.toLowerCase()} [options] [prompt]`,
+        "",
+        "Options",
+        "  -p, --prompt <text>      Run a single prompt and exit",
+        "  --provider <name>        Provider: openai, anthropic, deepseek, google, grok",
+        "  -m, --model <name>       Model name for the selected provider",
+        "  --cwd <path>             Workspace directory (defaults to current directory)",
+        "  --yolo                   Auto-approve shell command execution",
+        "  -v, --version            Print version",
+        "  -h, --help               Print this help",
+        "",
+        "Environment",
+        "  OPENAI_API_KEY           OpenAI",
+        "  ANTHROPIC_API_KEY        Anthropic",
+        "  DEEPSEEK_API_KEY         DeepSeek",
+        "  GEMINI_API_KEY           Google Gemini (or GOOGLE_API_KEY)",
+        "  XAI_API_KEY              Grok / xAI (or GROK_API_KEY)",
+        "",
+        "Interactive commands",
+        "  /help  /provider  /model  /models  /key  /config  /settings  /clear  /sys  /tools  /skills  /cwd  /auto  /think  /logo  /version  /exit"
+    ].join("\n");
+}
 function parseArgs(argv) {
     const options = {
         cwd: process.cwd(),
@@ -115,7 +124,7 @@ function keyStatus(config, provider) {
     return "missing";
 }
 function printHelp(ui) {
-    ui.printBlock("Help", HELP_TEXT);
+    ui.printBlock("Help", buildHelpText());
 }
 function printProviderList(ui, config, current) {
     const lines = PROVIDER_ORDER.map((id) => {
@@ -140,7 +149,7 @@ async function main() {
     }
     const ui = new TerminalUI();
     if (options.showVersion) {
-        ui.line(`${APP_NAME} ${VERSION}`);
+        ui.line(`${APP_NAME} ${getAppVersion()}`);
         return;
     }
     if (options.showHelp) {
@@ -452,7 +461,7 @@ async function main() {
                     ui.printBanner();
                     break;
                 case "version":
-                    ui.printInfo(`${APP_NAME} ${VERSION} · ${DEVELOPER} · ${GITHUB_URL}`);
+                    ui.printInfo(`${APP_NAME} ${getAppVersion()} · ${DEVELOPER} · ${GITHUB_URL}`);
                     break;
                 default:
                     ui.printError(`Unknown command: /${command}. Type /help for the command list.`);

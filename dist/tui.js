@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { Agent } from "./agent.js";
 import { getRuntime, maskKey, resolveApiKey, saveConfig } from "./config.js";
-import { APP_NAME, CONFIG_FILE, DEVELOPER, GITHUB_URL, VERSION } from "./constants.js";
+import { APP_NAME, CONFIG_FILE, DEVELOPER, GITHUB_URL } from "./constants.js";
+import { getAppVersion } from "./version.js";
 import { createConversationId, deleteConversation, listConversations, loadConversation, saveConversation } from "./conversations.js";
 import { LOGO_FULL, LOGO_SMALL } from "./logo.js";
 import { chat, isProviderId, PROVIDER_ORDER, PROVIDERS } from "./providers.js";
@@ -2147,7 +2148,7 @@ export class Tui {
     }
     openAboutModal() {
         this.openTextModal("About", [
-            `${APP_NAME} ${VERSION}`,
+            `${APP_NAME} ${getAppVersion()}`,
             "Terminal AI Coding Agent",
             "",
             `Developer  ${DEVELOPER}`,
@@ -2430,7 +2431,7 @@ export class Tui {
             {
                 id: "about",
                 label: "About ZynoxCode",
-                detail: `${APP_NAME} ${VERSION} by ${DEVELOPER}`,
+                detail: `${APP_NAME} ${getAppVersion()} by ${DEVELOPER}`,
                 action: () => {
                     this.openAboutModal();
                 }
