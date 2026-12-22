@@ -9,7 +9,9 @@ ZynoxCode is a terminal AI coding agent built with TypeScript. It provides a ful
 
 ## Features
 
-- Terminal chat interface with adaptive ASCII logo, colors, spinner, tool activity output, and markdown rendering
+- Fullscreen terminal UI on an alternate screen buffer with adaptive ASCII logo, gradients, markdown rendering, spinner, status bar, and scrollback
+- Mouse support: clickable header controls and modal rows/buttons, mouse wheel scrolling, transcript drag scrolling, scrollbar dragging, and click-to-expand tool output
+- Keyboard support: prompt history, cursor editing, slash command palette, paged scrolling, and modal navigation
 - Multi-provider support: OpenAI, Anthropic, DeepSeek, Google Gemini, Grok (xAI)
 - Agentic tool loop with automatic tool execution and result chaining
 - Software development and implementation
@@ -94,6 +96,47 @@ Keys can also be saved from the interactive session:
 ```
 
 Saved keys are stored in `~/.zynoxcode/config.json` with file permissions `600`.
+
+## Fullscreen Interface
+
+When started in a TTY, ZynoxCode opens a fullscreen chat interface with a header bar, scrollable conversation viewport, message input box, and status bar.
+
+Clickable controls:
+
+- Provider pill: open the provider picker
+- Model pill: open the model picker
+- Auto pill: toggle shell command auto-approval
+- Help and Tools pills: open help or tool reference modals
+- Clear pill: clear the conversation
+- Brand label: open the about dialog
+- Tool entries: click to expand or collapse tool output
+- Modal rows and buttons: select providers/models and confirm or close dialogs
+
+Sliding and scrolling:
+
+- Mouse wheel: scroll the conversation or modal content
+- Drag the transcript: slide the conversation up and down
+- Drag the scrollbar on the right: jump and slide through the conversation
+- Click the scrollbar track: jump to that position
+
+Keyboard controls:
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Send message or run command |
+| `Tab` | Complete the selected slash command |
+| `Up` / `Down` | Prompt history or menu navigation |
+| `Left` / `Right` | Move the input cursor |
+| `PageUp` / `PageDown` | Scroll the conversation |
+| `Esc` | Cancel request, clear input, or close a modal |
+| `Ctrl+C` | Cancel request, clear input, or exit |
+| `Ctrl+A` / `Ctrl+E` | Move cursor to start or end |
+| `Ctrl+U` / `Ctrl+K` | Delete before or after cursor |
+| `Ctrl+W` | Delete previous word |
+
+Typing `/` opens a clickable command palette. API keys saved with `/key` are not placed in prompt history.
+
+When input is not a TTY, or when using `-p`, ZynoxCode falls back to a line-based terminal interface so piping and scripts continue to work.
 
 ## Interactive Commands
 
@@ -187,7 +230,9 @@ src/cli.ts        CLI entry point and interactive commands
 src/agent.ts      Agent loop, system prompt, context management
 src/providers.ts  OpenAI-compatible, Anthropic, and Gemini API clients
 src/tools.ts      Tool definitions and workspace execution
-src/ui.ts         Terminal UI, logo, markdown rendering, readline wrapper
+src/tui.ts        Fullscreen terminal UI with mouse, modals, scrolling, and command palette
+src/ui.ts         Line-based terminal UI and readline wrapper for non-TTY mode
+src/logo.ts       ASCII logos
 src/config.ts     Configuration and key resolution
 src/system.ts     System information detection
 src/types.ts      Shared types

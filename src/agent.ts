@@ -3,8 +3,7 @@ import { chat } from "./providers.js";
 import { formatSystemInfo, gatherSystemInfo } from "./system.js";
 import { executeTool, summarizeToolArguments, TOOL_DEFS } from "./tools.js";
 import type { ToolContext } from "./tools.js";
-import type { Message, ProviderRuntime } from "./types.js";
-import type { TerminalUI } from "./ui.js";
+import type { AgentUI, Message, ProviderRuntime } from "./types.js";
 
 function messageSize(message: Message): number {
   let size = message.content.length;
@@ -30,7 +29,7 @@ export class Agent {
   constructor(
     private runtime: ProviderRuntime,
     private workspace: string,
-    private readonly ui: TerminalUI,
+    private readonly ui: AgentUI,
     private readonly ctx: ToolContext
   ) {
     this.systemInfoText = formatSystemInfo(gatherSystemInfo(this.workspace));

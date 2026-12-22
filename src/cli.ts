@@ -17,6 +17,7 @@ import { isProviderId, PROVIDER_ORDER, PROVIDERS } from "./providers.js";
 import { formatSystemInfo, gatherSystemInfo } from "./system.js";
 import { TOOL_DEFS } from "./tools.js";
 import type { ToolContext } from "./tools.js";
+import { Tui } from "./tui.js";
 import type { ProviderId, ProviderRuntime } from "./types.js";
 import { TerminalUI } from "./ui.js";
 
@@ -186,6 +187,11 @@ async function main(): Promise<void> {
   let currentProvider: ProviderId = options.provider ?? detectProvider(config);
   let runtime: ProviderRuntime = getRuntime(config, currentProvider, options.model);
   let autoApprove = options.autoApprove === true ? true : config.autoApprove;
+  if (!options.prompt && process.stdin.isTTY && process.stdout.isTTY) {
+    const tui = new Tui({ config, provider: currentProvider, runtime, workspace, autoApprove });
+    await tui.run();
+    return;
+  }
   const ctx: ToolContext = {
     root: workspace,
     allowOutside: config.allowOutsideWorkspace,
