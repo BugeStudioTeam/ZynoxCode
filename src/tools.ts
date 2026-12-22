@@ -5,13 +5,13 @@ import { spawn } from "node:child_process";
 import { MAX_TOOL_OUTPUT } from "./constants.js";
 import { computeUnifiedDiff } from "./diff.js";
 import { gatherSystemInfo, formatSystemInfo } from "./system.js";
-import type { FilePreview, ToolDef, ToolResult } from "./types.js";
+import type { ConfirmDecision, FilePreview, ToolDef, ToolResult } from "./types.js";
 
 export interface ToolContext {
   root: string;
   allowOutside: boolean;
   autoApprove: boolean;
-  confirm: (description: string) => Promise<boolean>;
+  confirm: (description: string) => Promise<ConfirmDecision>;
 }
 
 const IGNORED_NAMES = new Set([
@@ -606,9 +606,12 @@ function runCommand(ctx: ToolContext, args: Record<string, unknown>): Promise<To
     typeof args.timeout_ms === "number" ? Math.min(600000, Math.max(1000, Math.floor(args.timeout_ms))) : 120000;
   return (async () => {
     if (!ctx.autoApprove) {
-      const approved = await ctx.confirm(`Run command: ${command}`);
-      if (!approved) {
+      const decision = await ctx.confirm(`Run command: ${command}`);
+      if (decision === "no") {
         return { ok: false, content: "Command was rejected by the user", summary: "command rejected" };
+      }
+      if (decision === "always") {
+        ctx.autoApprove = true;
       }
     }
     return await new Promise<ToolResult>((resolve) => {

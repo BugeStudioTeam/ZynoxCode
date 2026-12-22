@@ -47,6 +47,123 @@ function extractTaggedThinking(content: string): { content: string; reasoning?: 
   };
 }
 
+class ThinkTagStreamParser {
+  private state: "detect" | "thinking" | "text" = "detect";
+  private buffer = "";
+  private thinkingText = "";
+  private responseText = "";
+
+  constructor(
+    private readonly onThinking: (text: string) => void,
+    private readonly onText: (text: string) => void
+  ) {}
+
+  push(chunk: string): void {
+    if (!chunk) {
+      return;
+    }
+    if (this.state === "text") {
+      this.responseText += chunk;
+      this.onText(chunk);
+      return;
+    }
+    if (this.state === "thinking") {
+      this.buffer += chunk;
+      this.drainThinking();
+      return;
+    }
+    this.buffer += chunk;
+    const trimmedStart = this.buffer.trimStart();
+    const lower = trimmedStart.toLowerCase();
+    const openTag = lower.startsWith("<thinking>") ? "<thinking>" : lower.startsWith("<think>") ? "<think>" : null;
+    if (openTag) {
+      const after = trimmedStart.slice(openTag.length);
+      this.buffer = "";
+      this.state = "thinking";
+      if (after) {
+        this.buffer = after;
+        this.drainThinking();
+      }
+      return;
+    }
+    const couldMatch = "<think>".startsWith(lower) || "<thinking>".startsWith(lower);
+    if (couldMatch && lower.length < "<thinking>".length) {
+      return;
+    }
+    this.state = "text";
+    const text = this.buffer;
+    this.buffer = "";
+    if (text) {
+      this.responseText += text;
+      this.onText(text);
+    }
+  }
+
+  private drainThinking(): void {
+    const lower = this.buffer.toLowerCase();
+    const closeThink = lower.indexOf("</think>");
+    const closeThinking = lower.indexOf("</thinking>");
+    let closeIndex = -1;
+    let tagLength = 0;
+    if (closeThink >= 0) {
+      closeIndex = closeThink;
+      tagLength = 8;
+    }
+    if (closeThinking >= 0 && (closeIndex < 0 || closeThinking < closeIndex)) {
+      closeIndex = closeThinking;
+      tagLength = 11;
+    }
+    if (closeIndex >= 0) {
+      const before = this.buffer.slice(0, closeIndex);
+      if (before) {
+        this.thinkingText += before;
+        this.onThinking(before);
+      }
+      const rest = this.buffer.slice(closeIndex + tagLength);
+      this.buffer = "";
+      this.state = "text";
+      if (rest) {
+        this.responseText += rest;
+        this.onText(rest);
+      }
+      return;
+    }
+    const keep = 11;
+    if (this.buffer.length > keep) {
+      const emit = this.buffer.slice(0, this.buffer.length - keep);
+      this.buffer = this.buffer.slice(this.buffer.length - keep);
+      if (emit) {
+        this.thinkingText += emit;
+        this.onThinking(emit);
+      }
+    }
+  }
+
+  flush(): void {
+    if (this.state === "thinking") {
+      if (this.buffer) {
+        this.thinkingText += this.buffer;
+        this.onThinking(this.buffer);
+        this.buffer = "";
+      }
+    } else if (this.state === "detect") {
+      if (this.buffer) {
+        this.responseText += this.buffer;
+        this.onText(this.buffer);
+        this.buffer = "";
+      }
+    }
+  }
+
+  get reasoning(): string {
+    return this.thinkingText;
+  }
+
+  get content(): string {
+    return this.responseText;
+  }
+}
+
 export class Agent {
   private history: Message[] = [];
   private systemInfoText: string;
@@ -174,28 +291,95 @@ export class Agent {
         throw new Error("Request cancelled");
       }
       const messages = this.prepareMessages();
+      const label = `${this.runtime.label} · ${this.runtime.model}`;
       this.ui.startSpinner(step === 0 ? `Thinking with ${this.runtime.label}...` : "Continuing...");
+      let nativeReasoning = "";
+      let reasoningStarted = false;
+      let responseStarted = false;
+      const ensureReasoning = (): void => {
+        if (!reasoningStarted) {
+          reasoningStarted = true;
+          this.ui.beginReasoning();
+        }
+      };
+      const ensureResponse = (): void => {
+        if (!responseStarted) {
+          responseStarted = true;
+          this.ui.beginResponse(label);
+        }
+      };
+      const parser = new ThinkTagStreamParser(
+        (text) => {
+          if (text) {
+            ensureReasoning();
+            this.ui.appendReasoning(text);
+          }
+        },
+        (text) => {
+          if (text) {
+            ensureResponse();
+            this.ui.appendResponse(text);
+          }
+        }
+      );
       let reply;
       try {
-        reply = await chat(this.runtime, messages, TOOL_DEFS, signal);
+        reply = await chat(this.runtime, messages, TOOL_DEFS, signal, {
+          onReasoningDelta: (text) => {
+            if (!text) {
+              return;
+            }
+            nativeReasoning += text;
+            ensureReasoning();
+            this.ui.appendReasoning(text);
+          },
+          onTextDelta: (text) => {
+            if (text) {
+              parser.push(text);
+            }
+          }
+        });
       } catch (error) {
+        parser.flush();
+        if (reasoningStarted) {
+          const partial = [nativeReasoning.trim(), parser.reasoning.trim()].filter(Boolean).join("\n\n");
+          this.ui.endReasoning(partial);
+        }
+        if (responseStarted) {
+          this.ui.endResponse(parser.content, label);
+        }
         this.ui.stopSpinner();
         throw error;
       }
-      const label = `${this.runtime.label} · ${this.runtime.model}`;
-      const tagged = extractTaggedThinking(reply.content);
-      const reasoning =
-        [reply.reasoning?.trim(), tagged.reasoning?.trim()].filter((part): part is string => Boolean(part)).join("\n\n") ||
-        undefined;
-      const content = tagged.content;
-      if (reasoning) {
-        this.ui.printThinking(reasoning);
+      parser.flush();
+      let reasoning =
+        [nativeReasoning.trim(), parser.reasoning.trim()].filter((part) => part.length > 0).join("\n\n") || undefined;
+      let content = parser.content;
+      if (!reasoningStarted && !responseStarted && (reply.content || reply.reasoning)) {
+        const tagged = extractTaggedThinking(reply.content);
+        const parts = [reply.reasoning?.trim(), tagged.reasoning?.trim()].filter(
+          (part): part is string => Boolean(part)
+        );
+        reasoning = parts.join("\n\n") || undefined;
+        content = tagged.content;
       }
+      if (!reasoningStarted && reasoning) {
+        ensureReasoning();
+        this.ui.appendReasoning(reasoning);
+      }
+      if (!responseStarted && content.trim()) {
+        ensureResponse();
+        this.ui.appendResponse(content);
+      }
+      if (reasoningStarted) {
+        this.ui.endReasoning(reasoning ?? "");
+      }
+      if (responseStarted) {
+        this.ui.endResponse(content, label);
+      }
+      this.ui.stopSpinner();
       if (reply.toolCalls.length === 0) {
-        this.ui.stopSpinner();
-        if (content.trim()) {
-          this.ui.printAssistant(content, label);
-        } else {
+        if (!content.trim()) {
           this.ui.line();
           this.ui.printWarning("The model returned an empty response.");
         }
@@ -206,9 +390,6 @@ export class Agent {
           reasoningBlocks: reply.reasoningBlocks
         });
         return;
-      }
-      if (content.trim()) {
-        this.ui.printAssistant(content, label);
       }
       this.history.push({
         role: "assistant",

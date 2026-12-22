@@ -1,7 +1,7 @@
 import readline from "node:readline";
 import { APP_NAME, DEVELOPER, GITHUB_URL, VERSION } from "./constants.js";
 import { LOGO_FULL, LOGO_SMALL } from "./logo.js";
-import type { ToolResult } from "./types.js";
+import type { ConfirmDecision, ToolResult } from "./types.js";
 
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -36,6 +36,8 @@ export class TerminalUI {
   private spinnerStarted = 0;
   private busy = false;
   private pendingQuestion = false;
+  private streamThinkingBuffer = "";
+  private streamResponseBuffer = "";
   private terminalMode = false;
   private lineQueue: string[] = [];
   private lineWaiters: Array<(value: string | null) => void> = [];
@@ -169,6 +171,36 @@ export class TerminalUI {
   }
 
   underline: Styler = (text) => this.style("4")(text);
+
+  beginReasoning(): void {
+    this.streamThinkingBuffer = "";
+  }
+
+  appendReasoning(text: string): void {
+    this.streamThinkingBuffer += text;
+  }
+
+  endReasoning(text: string): void {
+    this.streamThinkingBuffer = "";
+    if (text.trim()) {
+      this.printThinking(text);
+    }
+  }
+
+  beginResponse(_label: string): void {
+    this.streamResponseBuffer = "";
+  }
+
+  appendResponse(text: string): void {
+    this.streamResponseBuffer += text;
+  }
+
+  endResponse(text: string, label: string): void {
+    this.streamResponseBuffer = "";
+    if (text.trim()) {
+      this.printAssistant(text, label);
+    }
+  }
 
   printThinking(text: string): void {
     this.stopSpinner();
@@ -463,14 +495,20 @@ export class TerminalUI {
     return this.pendingQuestion;
   }
 
-  async confirm(question: string): Promise<boolean> {
+  async confirm(question: string): Promise<ConfirmDecision> {
     this.stopSpinner();
-    const answer = await this.ask(`  ${this.yellow("?")} ${question} ${this.dim("[y/N]")} `);
+    const answer = await this.ask(`  ${this.yellow("?")} ${question} ${this.dim("[y/N/a]")} `);
     if (answer === null) {
-      return false;
+      return "no";
     }
     const normalized = answer.trim().toLowerCase();
-    return normalized === "y" || normalized === "yes";
+    if (normalized === "y" || normalized === "yes") {
+      return "yes";
+    }
+    if (normalized === "a" || normalized === "always") {
+      return "always";
+    }
+    return "no";
   }
 
   isClosed(): boolean {

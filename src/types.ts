@@ -2,6 +2,8 @@ export type ProviderId = "openai" | "anthropic" | "deepseek" | "google" | "grok"
 
 export type MessageRole = "system" | "user" | "assistant" | "tool";
 
+export type ConfirmDecision = "yes" | "no" | "always";
+
 export interface ToolCall {
   id: string;
   name: string;
@@ -76,4 +78,10 @@ export interface AgentUI {
   stopSpinner(): void;
   printWarning(message: string): void;
   line(text?: string): void;
+  beginReasoning(): void;
+  appendReasoning(text: string): void;
+  endReasoning(text: string): void;
+  beginResponse(label: string): void;
+  appendResponse(text: string): void;
+  endResponse(text: string, label: string): void;
 }

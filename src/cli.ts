@@ -196,7 +196,13 @@ async function main(): Promise<void> {
     root: workspace,
     allowOutside: config.allowOutsideWorkspace,
     autoApprove,
-    confirm: (description) => ui.confirm(description)
+    confirm: async (description) => {
+      const decision = await ui.confirm(description);
+      if (decision === "always") {
+        ui.printSuccess("Always Allow enabled for this conversation. Shell commands will run without confirmation.");
+      }
+      return decision;
+    }
   };
   ui.printBanner();
   ui.printWelcome({
@@ -391,7 +397,7 @@ async function main(): Promise<void> {
               `Base URL   ${runtime.baseUrl}`,
               `API key    ${maskKey(key)} (${source})`,
               `Workspace  ${workspace}`,
-              `Approve    ${autoApprove ? "auto" : "confirm"}`,
+              `Approve    ${ctx.autoApprove ? "auto" : "confirm"}`,
               `Thinking   ${runtime.thinking ? "enabled" : "disabled"}`,
               `Config     ${CONFIG_FILE}`
             ].join("\n")

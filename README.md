@@ -12,8 +12,10 @@ ZynoxCode is a terminal AI coding agent built with TypeScript. It provides a ful
 - Fullscreen terminal UI on an alternate screen buffer with adaptive ASCII logo, gradients, markdown rendering, spinner, status bar, and scrollback
 - Mouse support: clickable header controls and modal rows/buttons, mouse wheel scrolling, transcript drag scrolling, scrollbar dragging, and click-to-expand tool output
 - Keyboard support: prompt history, cursor editing, slash command palette, paged scrolling, and modal navigation
-- Thinking and reasoning display: native reasoning for DeepSeek, Anthropic extended thinking, Google Gemini thought summaries, and OpenAI-compatible reasoning fields, shown as collapsible Thinking blocks
+- Streaming responses: thinking, assistant text, tool calls, file previews, and results are streamed and displayed step by step as they happen
+- Thinking and reasoning display: native reasoning for DeepSeek, Anthropic extended thinking, Google Gemini thought summaries, and OpenAI-compatible reasoning fields, shown as fully expandable Thinking blocks
 - File change previews: unified diffs with line counts, additions, deletions, hunk headers, and collapsible full diff view for writes, edits, and deletions
+- Shell command confirmation with three choices: No, Yes, and Always Allow for the current conversation
 - Multi-provider support: OpenAI, Anthropic, DeepSeek, Google Gemini, Grok (xAI)
 - Agentic tool loop with automatic tool execution and result chaining
 - Software development and implementation
@@ -112,9 +114,10 @@ Clickable controls:
 - Help and Tools pills: open help or tool reference modals
 - Clear pill: clear the conversation
 - Brand label: open the about dialog
-- Thinking entries: click to expand or collapse reasoning
+- Thinking entries: click to expand or collapse the full reasoning content
 - Tool entries: click to expand or collapse tool output and file diff previews
 - Modal rows and buttons: select providers/models and confirm or close dialogs
+- Command confirmation buttons: No, Yes, Always Allow
 
 Sliding and scrolling:
 
@@ -142,13 +145,23 @@ Typing `/` opens a clickable command palette. API keys saved with `/key` are not
 
 Thinking and file previews:
 
-- When a model returns reasoning, ZynoxCode shows a `✻ Thinking` block before the answer or tool step. Click the block to collapse or expand it.
-- Anthropic extended thinking is enabled for supported Claude 4 and Claude 3.7 models and preserves signed thinking blocks across tool calls.
+- Responses and thinking stream live, and tool calls execute and render one file or step at a time with their diff previews.
+- When a model returns reasoning, ZynoxCode shows a `✻ Thinking` block before the answer or tool step. The full reasoning is retained and can be expanded or collapsed by clicking the block.
+  - Streaming is implemented with SSE for OpenAI-compatible, Anthropic, and Google Gemini APIs, with automatic JSON fallback for compatible gateways and proxies.
+  - Anthropic extended thinking is enabled for supported Claude 4 and Claude 3.7 models and preserves signed thinking blocks across tool calls.
 - Google Gemini thinking is enabled for Gemini 2.5 and newer models, with thought summaries and thought signature preservation across tool calls.
 - DeepSeek reasoner reasoning and OpenAI-compatible reasoning fields are displayed when the provider returns them.
 - For models without native reasoning, enabling thinking asks the model to start its turn with `<think>...</think>` tags, which are extracted into a Thinking block and removed from the final content.
 - File-changing tools show a `± path +additions -deletions` preview with unified diff lines. Click a tool entry to expand or collapse the full diff.
 - Use `/think` or the header pill to toggle thinking on or off.
+
+Shell command confirmation:
+
+- When a shell command needs approval, the confirmation dialog offers `No`, `Yes`, and `Always Allow`.
+- `Always Allow` (or pressing `a`, or answering `a` in non-TTY mode) approves shell commands for the current conversation only.
+- Session Always Allow is not written to the configuration file. The header shows `auto:session` while it is active.
+- Session Always Allow resets when the conversation is cleared with `/clear` or when a new session starts.
+- Persisted auto-approval remains available through `/auto`, the `auto` header pill, the `--yolo` flag, or `autoApprove` in the config file.
 
 When input is not a TTY, or when using `-p`, ZynoxCode falls back to a line-based terminal interface so piping and scripts continue to work.
 

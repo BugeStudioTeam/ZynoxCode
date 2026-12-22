@@ -9,7 +9,7 @@ import { isProviderId, PROVIDER_ORDER, PROVIDERS } from "./providers.js";
 import { formatSystemInfo, gatherSystemInfo } from "./system.js";
 import { TOOL_DEFS } from "./tools.js";
 import type { ToolContext } from "./tools.js";
-import type { AgentUI, FilePreview, ProviderId, ProviderRuntime, ToolResult } from "./types.js";
+import type { AgentUI, ConfirmDecision, FilePreview, ProviderId, ProviderRuntime, ToolResult } from "./types.js";
 
 interface Style {
   fg?: string;
@@ -81,7 +81,7 @@ interface Modal {
   selected?: number;
   selectedButton?: number;
   question?: string;
-  resolve?: (value: boolean) => void;
+  resolve?: (value: ConfirmDecision) => void;
 }
 
 interface PaletteItem {
@@ -236,11 +236,16 @@ export class Tui implements AgentUI {
   private historyDraft = "";
 
   private busy = false;
+  private sessionAlwaysAllow = false;
   private abortController: AbortController | null = null;
   private spinnerActive = false;
   private spinnerLabel = "";
   private spinnerFrame = 0;
   private spinnerStarted = 0;
+
+  private thinkingBlockId: number | null = null;
+  private responseBlockId: number | null = null;
+  private streamLabel = "";
 
   private modal: Modal | null = null;
   private drag: DragState | null = null;
@@ -248,6 +253,7 @@ export class Tui implements AgentUI {
   private inputBuffer = "";
   private escTimer: NodeJS.Timeout | null = null;
   private tickTimer: NodeJS.Timeout | null = null;
+  private renderTimer: NodeJS.Timeout | null = null;
   private cleanedUp = false;
   private closed = false;
   private resolveRun: (() => void) | null = null;
@@ -282,7 +288,7 @@ export class Tui implements AgentUI {
     this.ctx = {
       root: this.workspace,
       allowOutside: this.config.allowOutsideWorkspace,
-      autoApprove: this.autoApprove,
+      autoApprove: this.autoApprove || this.sessionAlwaysAllow,
       confirm: (description) => this.confirm(description)
     };
     this.agent = new Agent(this.runtime, this.workspace, this, this.ctx);
@@ -343,6 +349,7 @@ export class Tui implements AgentUI {
       selectedRow: { fg: this.fg("#f8fafc", "97"), bg: selectBg, bold: true },
       button: { fg: this.fg("#f8fafc", "97"), bg: selectBg, bold: true },
       buttonPrimary: { fg: this.fg("#052e16", "30"), bg: this.bg("#4ade80", "48;5;40"), bold: true },
+      buttonAlways: { fg: this.fg("#082f49", "30"), bg: this.bg("#38bdf8", "48;5;39"), bold: true },
       buttonDanger: { fg: this.fg("#450a0a", "37"), bg: this.bg("#f87171", "48;5;203"), bold: true },
       paletteBg: { fg: this.fg("#e2e8f0", "37"), bg: darkBg },
       paletteBorder: { fg: this.fg("#38bdf8", "36"), bg: darkBg },
@@ -427,6 +434,10 @@ export class Tui implements AgentUI {
       clearTimeout(this.escTimer);
       this.escTimer = null;
     }
+    if (this.renderTimer) {
+      clearTimeout(this.renderTimer);
+      this.renderTimer = null;
+    }
     process.stdin.removeListener("data", this.onData);
     process.stdout.removeListener("resize", this.onResize);
     process.removeListener("SIGTERM", this.onSignal);
@@ -434,7 +445,7 @@ export class Tui implements AgentUI {
     if (this.modal?.resolve) {
       const resolve = this.modal.resolve;
       this.modal = null;
-      resolve(false);
+      resolve("no");
     }
     if (this.abortController) {
       this.abortController.abort();
@@ -1087,8 +1098,8 @@ export class Tui implements AgentUI {
           { text: "Thinking", style: this.s.thinkingHeader },
           {
             text: expanded
-              ? ` · ${text.length} chars · click to collapse`
-              : ` · ${text.length} chars · click to expand`,
+              ? ` ▾ · ${text.length} chars · click to collapse`
+              : ` ▸ · ${text.length} chars · click to expand`,
             style: this.s.dim
           }
         ],
@@ -1096,7 +1107,7 @@ export class Tui implements AgentUI {
       });
       if (expanded && text.trim()) {
         const rawLines = text.replace(/\r\n/g, "\n").split("\n");
-        const limit = 160;
+        const limit = 2000;
         const shown = rawLines.slice(0, limit);
         for (const raw of shown) {
           const wrapped = this.wrapWith(
@@ -1362,8 +1373,8 @@ export class Tui implements AgentUI {
       { label: `${this.runtime.label} ▾`, style: this.s.pill, action: () => this.openProviderModal() },
       { label: `${this.runtime.model} ▾`, style: this.s.pill, action: () => this.openModelModal() },
       {
-        label: `auto:${this.autoApprove ? "on" : "off"}`,
-        style: this.autoApprove ? this.s.pillActive : this.s.pillWarn,
+        label: `auto:${this.sessionAlwaysAllow ? "session" : this.autoApprove ? "on" : "off"}`,
+        style: this.commandAutoApproved() ? this.s.pillActive : this.s.pillWarn,
         action: () => {
           if (!this.guardIdle()) {
             return;
@@ -1803,26 +1814,27 @@ export class Tui implements AgentUI {
     }
     const footer = geo.footerY;
     if (modal.type === "confirm") {
-      const hintMax = Math.max(0, geo.contentW - 26);
-      if (hintMax > 4) {
-        this.drawText(footer, geo.contentX, "←/→ select · Enter confirm", this.s.modalDim, hintMax);
-      }
-      const noSelected = modal.selectedButton !== 1;
-      const yesSelected = modal.selectedButton === 1;
-      const noLabel = "[ No ]";
-      const yesLabel = "[ Yes ]";
-      const totalW = noLabel.length + 2 + yesLabel.length;
+      const selected = modal.selectedButton ?? 0;
+      const buttons: Array<{ label: string; style: Style; value: ConfirmDecision }> = [
+        { label: "[ No ]", style: selected === 0 ? this.s.buttonDanger : this.s.button, value: "no" },
+        { label: "[ Yes ]", style: selected === 1 ? this.s.buttonPrimary : this.s.button, value: "yes" },
+        { label: "[ Always Allow ]", style: selected === 2 ? this.s.buttonAlways : this.s.button, value: "always" }
+      ];
+      const totalW = buttons.reduce((sum, button) => sum + button.label.length, 0) + 2 * (buttons.length - 1);
       let bx = geo.col + geo.boxW - 2 - totalW;
       if (bx < geo.contentX) {
         bx = geo.contentX;
       }
-      const noStyle = noSelected ? this.s.buttonDanger : this.s.button;
-      const yesStyle = yesSelected ? this.s.buttonPrimary : this.s.button;
-      this.drawSpans(footer, bx, [{ text: noLabel, style: noStyle }], this.width - bx, this.s.modalBg);
-      this.addHit(bx, bx + noLabel.length - 1, footer, () => this.resolveConfirm(false));
-      const yesX = bx + noLabel.length + 2;
-      this.drawSpans(footer, yesX, [{ text: yesLabel, style: yesStyle }], this.width - yesX, this.s.modalBg);
-      this.addHit(yesX, yesX + yesLabel.length - 1, footer, () => this.resolveConfirm(true));
+      const hintMax = bx - geo.contentX - 2;
+      if (hintMax > 8) {
+        this.drawText(footer, geo.contentX, this.truncateText("←/→ select · Enter · y/n/a", hintMax), this.s.modalDim, hintMax);
+      }
+      for (const button of buttons) {
+        this.drawSpans(footer, bx, [{ text: button.label, style: button.style }], this.width - bx, this.s.modalBg);
+        const value = button.value;
+        this.addHit(bx, bx + button.label.length - 1, footer, () => this.resolveConfirm(value));
+        bx += button.label.length + 2;
+      }
       return;
     }
     const closeLabel = "[ Close ]";
@@ -1867,6 +1879,99 @@ export class Tui implements AgentUI {
       return;
     }
     this.transcript.push(this.makeBlock({ kind: "system", text: message, tone }));
+    this.render();
+  }
+
+  private scheduleRender(): void {
+    if (this.closed || this.renderTimer) {
+      return;
+    }
+    this.renderTimer = setTimeout(() => {
+      this.renderTimer = null;
+      if (!this.closed) {
+        this.render();
+      }
+    }, 16);
+  }
+
+  private findStreamBlock(id: number | null, kind: "thinking" | "assistant"): Block | undefined {
+    if (id === null) {
+      return undefined;
+    }
+    const block = this.transcript.find((entry) => entry.id === id);
+    return block && block.kind === kind ? block : undefined;
+  }
+
+  beginReasoning(): void {
+    this.stopSpinner();
+    this.thinkingBlockId = null;
+  }
+
+  appendReasoning(text: string): void {
+    let block = this.findStreamBlock(this.thinkingBlockId, "thinking");
+    if (!block) {
+      block = this.makeBlock({ kind: "thinking", text: "", expanded: true });
+      this.transcript.push(block);
+      this.thinkingBlockId = block.id;
+    }
+    block.text = (block.text ?? "") + text;
+    block.version += 1;
+    this.scheduleRender();
+  }
+
+  endReasoning(text: string): void {
+    let block = this.findStreamBlock(this.thinkingBlockId, "thinking");
+    if (block) {
+      if (!text.trim()) {
+        const id = block.id;
+        this.transcript = this.transcript.filter((entry) => entry.id !== id);
+        block = undefined;
+      } else {
+        block.text = text;
+        block.version += 1;
+      }
+    } else if (text.trim()) {
+      this.transcript.push(this.makeBlock({ kind: "thinking", text, expanded: true }));
+    }
+    this.thinkingBlockId = null;
+    this.render();
+  }
+
+  beginResponse(label: string): void {
+    this.stopSpinner();
+    this.responseBlockId = null;
+    this.streamLabel = label;
+  }
+
+  appendResponse(text: string): void {
+    let block = this.findStreamBlock(this.responseBlockId, "assistant");
+    if (!block) {
+      const label = this.streamLabel || `${this.runtime.label} · ${this.runtime.model}`;
+      block = this.makeBlock({ kind: "assistant", text: "", label });
+      this.transcript.push(block);
+      this.responseBlockId = block.id;
+    }
+    block.text = (block.text ?? "") + text;
+    block.version += 1;
+    this.scheduleRender();
+  }
+
+  endResponse(text: string, label: string): void {
+    let block = this.findStreamBlock(this.responseBlockId, "assistant");
+    if (block) {
+      if (!text.trim()) {
+        const id = block.id;
+        this.transcript = this.transcript.filter((entry) => entry.id !== id);
+        block = undefined;
+      } else {
+        block.text = text;
+        block.label = label;
+        block.version += 1;
+      }
+    } else if (text.trim()) {
+      this.transcript.push(this.makeBlock({ kind: "assistant", text, label }));
+    }
+    this.responseBlockId = null;
     this.render();
   }
 
@@ -1944,8 +2049,8 @@ export class Tui implements AgentUI {
     return;
   }
 
-  confirm(description: string): Promise<boolean> {
-    return new Promise<boolean>((resolve) => {
+  confirm(description: string): Promise<ConfirmDecision> {
+    return new Promise<ConfirmDecision>((resolve) => {
       this.modal = {
         type: "confirm",
         title: "Confirm Command",
@@ -1957,14 +2062,21 @@ export class Tui implements AgentUI {
     });
   }
 
-  private resolveConfirm(value: boolean): void {
+  private resolveConfirm(value: ConfirmDecision): void {
     const modal = this.modal;
     if (!modal || modal.type !== "confirm") {
       return;
     }
     this.modal = null;
-    const resolve = modal.resolve;
+    if (value === "always") {
+      this.sessionAlwaysAllow = true;
+      this.syncAutoApprove();
+    }
     this.render();
+    if (value === "always") {
+      this.addSystem("Always Allow enabled for this conversation. Shell commands will run without confirmation.", "success");
+    }
+    const resolve = modal.resolve;
     if (resolve) {
       resolve(value);
     }
@@ -1976,7 +2088,7 @@ export class Tui implements AgentUI {
       return;
     }
     if (modal.type === "confirm") {
-      this.resolveConfirm(false);
+      this.resolveConfirm("no");
       return;
     }
     this.modal = null;
@@ -2032,27 +2144,34 @@ export class Tui implements AgentUI {
     }
     if (modal.type === "confirm") {
       if (key.type === "ctrl-c") {
-        this.resolveConfirm(false);
+        this.resolveConfirm("no");
         return;
       }
       if (key.type === "char") {
         const ch = key.char.toLowerCase();
         if (ch === "y") {
-          this.resolveConfirm(true);
+          this.resolveConfirm("yes");
           return;
         }
         if (ch === "n") {
-          this.resolveConfirm(false);
+          this.resolveConfirm("no");
+          return;
+        }
+        if (ch === "a") {
+          this.resolveConfirm("always");
           return;
         }
       }
       if (key.type === "left" || key.type === "right" || key.type === "tab") {
-        modal.selectedButton = modal.selectedButton === 1 ? 0 : 1;
+        const direction = key.type === "left" ? -1 : 1;
+        const current = modal.selectedButton ?? 0;
+        modal.selectedButton = (current + direction + 3) % 3;
         this.render();
         return;
       }
       if (key.type === "enter") {
-        this.resolveConfirm(modal.selectedButton === 1);
+        const selected = modal.selectedButton ?? 0;
+        this.resolveConfirm(selected === 0 ? "no" : selected === 1 ? "yes" : "always");
         return;
       }
       return;
@@ -2167,9 +2286,16 @@ export class Tui implements AgentUI {
       "",
       "THINKING AND FILE PREVIEWS",
       "  Reasoning models display a Thinking block before the answer or tool step.",
+      "  Thinking content streams live and can be fully expanded by clicking the block.",
       "  File edits display a ± path preview with +additions and -deletions and diff lines.",
+      "  Responses, tool calls, and file previews stream step by step as they happen.",
       "  Click a Thinking or tool entry to expand or collapse its details.",
       "  Use /think or the think header pill to toggle thinking on or off.",
+      "",
+      "SHELL COMMAND CONFIRMATION",
+      "  Command prompts offer No, Yes, and Always Allow.",
+      "  Always Allow permits shell commands for the current conversation only and is not saved.",
+      "  It resets when the conversation is cleared or a new session starts.",
       "",
       "MOUSE",
       "  Click header controls   Provider, model, auto-approve, thinking, help, tools, clear",
@@ -2234,7 +2360,7 @@ export class Tui implements AgentUI {
       `Base URL   ${this.runtime.baseUrl}`,
       `API key    ${maskKey(key)} (${source})`,
       `Workspace  ${this.workspace}`,
-      `Approve    ${this.autoApprove ? "auto" : "confirm"}`,
+      `Approve    ${this.autoApprove ? "auto" : "confirm"}${this.sessionAlwaysAllow ? " · session Always Allow" : ""}`,
       `Thinking   ${this.runtime.thinking ? "enabled" : "disabled"}`,
       `Platform   ${process.platform} ${process.arch}`,
       `Node       ${process.version}`
@@ -2313,12 +2439,22 @@ export class Tui implements AgentUI {
     this.addSystem(`Saved API key for ${PROVIDERS[target].label} (${maskKey(key)})`, "success");
   }
 
+  private commandAutoApproved(): boolean {
+    return this.autoApprove || this.sessionAlwaysAllow;
+  }
+
+  private syncAutoApprove(): void {
+    this.ctx.autoApprove = this.commandAutoApproved();
+  }
+
   private async toggleAuto(): Promise<void> {
-    this.autoApprove = !this.autoApprove;
-    this.config.autoApprove = this.autoApprove;
-    this.ctx.autoApprove = this.autoApprove;
+    const enable = !this.commandAutoApproved();
+    this.autoApprove = enable;
+    this.sessionAlwaysAllow = false;
+    this.config.autoApprove = enable;
+    this.syncAutoApprove();
     await saveConfig(this.config);
-    this.addSystem(`Command auto-approve ${this.autoApprove ? "enabled" : "disabled"}`, "success");
+    this.addSystem(`Command auto-approve ${enable ? "enabled" : "disabled"}`, "success");
   }
 
   private async toggleThink(): Promise<void> {
@@ -2346,6 +2482,8 @@ export class Tui implements AgentUI {
 
   private clearConversation(): void {
     this.agent.clear();
+    this.sessionAlwaysAllow = false;
+    this.syncAutoApprove();
     this.transcript = [this.makeBlock({ kind: "banner" })];
     this.addSystem("Conversation cleared", "success");
     this.followBottom = true;
