@@ -1,15 +1,18 @@
-# ZynoxCode
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/dark/icon.svg"/>
+    <img src="assets/readme/light/icon.svg" alt="Buge App Manager Icon" width="150"/>
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/dark/title.svg"/>
+    <img src="assets/readme/light/title.svg" alt="Buge App Manager" width="520"/>
+  </picture>
+</p>
 
 **A fullscreen terminal AI coding agent with multi-provider reasoning, layered security, persistent conversations, and a first-class workspace toolchain.**
-
-```text
-███████╗██╗   ██╗███╗   ██╗ ██████╗ ██╗  ██╗ ██████╗ ██████╗ ██████╗ ███████╗
-╚══███╔╝╚██╗ ██╔╝████╗  ██║██╔═══██╗╚██╗██╔╝██╔════╝██╔═══██╗██╔══██╗██╔════╝
-  ███╔╝  ╚████╔╝ ██╔██╗ ██║██║   ██║ ╚███╔╝ ██║     ██║   ██║██║  ██║█████╗
- ███╔╝    ╚██╔╝  ██║╚██╗██║██║   ██║ ██╔██╗ ██║     ██║   ██║██║  ██║██╔══╝
-███████╗   ██║   ██║ ╚████║╚██████╔╝██╔╝ ██╗╚██████╗╚██████╔╝██████╔╝███████╗
-╚══════╝   ╚═╝   ╚═╝  ╚═══╝ ╚═════╝ ╚═╝  ╚═╝ ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝
-```
 
 ZynoxCode runs in your terminal as a full-screen, mouse-friendly coding agent. It can inspect the workspace, write and edit code, execute commands with approval controls, debug, test, call shell tooling, read repository skills, and keep named conversations on disk. It connects to OpenAI, Anthropic, DeepSeek, Google Gemini, and Grok.
 
