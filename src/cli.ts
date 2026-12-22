@@ -14,6 +14,8 @@ import {
 import type { StoredConfig } from "./config.js";
 import { APP_NAME, CONFIG_FILE, DEVELOPER, GITHUB_URL, VERSION } from "./constants.js";
 import { isProviderId, PROVIDER_ORDER, PROVIDERS } from "./providers.js";
+import { discoverSkills, formatSkillDirectories } from "./skills.js";
+import type { Skill } from "./skills.js";
 import { formatSystemInfo, gatherSystemInfo } from "./system.js";
 import { TOOL_DEFS } from "./tools.js";
 import type { ToolContext } from "./tools.js";
@@ -55,7 +57,7 @@ const HELP_TEXT = [
   "  XAI_API_KEY              Grok / xAI (or GROK_API_KEY)",
   "",
   "Interactive commands",
-  "  /help  /provider  /model  /models  /key  /config  /clear  /sys  /tools  /cwd  /auto  /think  /logo  /version  /exit"
+  "  /help  /provider  /model  /models  /key  /config  /settings  /clear  /sys  /tools  /skills  /cwd  /auto  /think  /logo  /version  /exit"
 ].join("\n");
 
 function parseArgs(argv: string[]): CliOptions {
@@ -192,10 +194,13 @@ async function main(): Promise<void> {
     await tui.run();
     return;
   }
+  let skills: Skill[] = discoverSkills(workspace);
   const ctx: ToolContext = {
     root: workspace,
     allowOutside: config.allowOutsideWorkspace,
     autoApprove,
+    extraRoots: skills.map((skill) => skill.directory),
+    skills,
     confirm: async (description) => {
       const decision = await ui.confirm(description);
       if (decision === "always") {
@@ -213,6 +218,7 @@ async function main(): Promise<void> {
     autoApprove
   });
   const agent = new Agent(runtime, workspace, ui, ctx);
+  agent.setSkills(skills);
   let currentAbort: AbortController | null = null;
   const runAgent = async (input: string): Promise<boolean> => {
     const controller = new AbortController();
@@ -385,7 +391,8 @@ async function main(): Promise<void> {
           ui.printSuccess(`Saved API key for ${meta.label} (${maskKey(newKey)})`);
           break;
         }
-        case "config": {
+        case "config":
+        case "settings": {
           const meta = PROVIDERS[currentProvider];
           const key = resolveApiKey(config, currentProvider);
           const source = key ? (config.apiKeys[currentProvider] ? "config" : "env") : "missing";
@@ -399,9 +406,36 @@ async function main(): Promise<void> {
               `Workspace  ${workspace}`,
               `Approve    ${ctx.autoApprove ? "auto" : "confirm"}`,
               `Thinking   ${runtime.thinking ? "enabled" : "disabled"}`,
+              `Skills     ${skills.length} loaded`,
               `Config     ${CONFIG_FILE}`
             ].join("\n")
           );
+          break;
+        }
+        case "skills": {
+          if (skills.length === 0) {
+            ui.printBlock(
+              "Skills",
+              [
+                "No skills installed.",
+                "",
+                "Skill directories:",
+                ...formatSkillDirectories(workspace).map((directory) => `  ${directory}`),
+                "",
+                "Create <directory>/<name>/SKILL.md with YAML frontmatter:",
+                "  ---",
+                "  name: my-skill",
+                "  description: When and how to use this skill",
+                "  ---"
+              ].join("\n")
+            );
+            break;
+          }
+          const lines = skills.map((skill) => {
+            const description = skill.description.length > 100 ? `${skill.description.slice(0, 97)}...` : skill.description;
+            return `${skill.name.padEnd(22)} ${description}\n${" ".repeat(23)}${skill.filePath}`;
+          });
+          ui.printBlock(`Skills (${skills.length})`, lines.join("\n"));
           break;
         }
         case "sys":
@@ -424,7 +458,12 @@ async function main(): Promise<void> {
           }
           workspace = target;
           agent.setWorkspace(workspace);
-          ui.printSuccess(`Workspace changed to ${workspace}`);
+          ctx.root = workspace;
+          skills = discoverSkills(workspace);
+          ctx.skills = skills;
+          ctx.extraRoots = skills.map((skill) => skill.directory);
+          agent.setSkills(skills);
+          ui.printSuccess(`Workspace changed to ${workspace} · ${skills.length} skills loaded`);
           break;
         }
         case "auto": {

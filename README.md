@@ -13,9 +13,12 @@ ZynoxCode is a terminal AI coding agent built with TypeScript. It provides a ful
 - Mouse support: clickable header controls and modal rows/buttons, mouse wheel scrolling, transcript drag scrolling, scrollbar dragging, and click-to-expand tool output
 - Keyboard support: prompt history, cursor editing, slash command palette, paged scrolling, and modal navigation
 - Streaming responses: thinking, assistant text, tool calls, file previews, and results are streamed and displayed step by step as they happen
-- Thinking and reasoning display: native reasoning for DeepSeek, Anthropic extended thinking, Google Gemini thought summaries, and OpenAI-compatible reasoning fields, shown as fully expandable Thinking blocks
+- Live tool progress labels such as `Writing path...`, `Editing path...`, `Reading path...`, and `Running command...` while each tool executes
+- Thinking and reasoning display: native reasoning for DeepSeek, Anthropic extended thinking, Google Gemini thought summaries, and OpenAI-compatible reasoning fields, shown as compact Thinking blocks that expand on click to gray reasoning text
 - File change previews: unified diffs with line counts, additions, deletions, hunk headers, and collapsible full diff view for writes, edits, and deletions
 - Shell command confirmation with three choices: No, Yes, and Always Allow for the current conversation
+- Skills support: discovers `SKILL.md` files, lists them to the agent, and loads their instructions through the `load_skill` tool
+- Settings page with clickable rows for provider, model, thinking, command approval, workspace, API keys, skills, tools, system information, and configuration
 - Multi-provider support: OpenAI, Anthropic, DeepSeek, Google Gemini, Grok (xAI)
 - Agentic tool loop with automatic tool execution and result chaining
 - Software development and implementation
@@ -111,12 +114,13 @@ Clickable controls:
 - Model pill: open the model picker
 - Auto pill: toggle shell command auto-approval
 - Think pill: toggle model thinking and reasoning display
-- Help and Tools pills: open help or tool reference modals
+- Settings pill: open the settings page
+- Help pill: open the help modal
 - Clear pill: clear the conversation
 - Brand label: open the about dialog
-- Thinking entries: click to expand or collapse the full reasoning content
+- Thinking entries: click to expand or collapse gray reasoning text
 - Tool entries: click to expand or collapse tool output and file diff previews
-- Modal rows and buttons: select providers/models and confirm or close dialogs
+- Modal rows and buttons: select providers/models/skills/settings and confirm or close dialogs
 - Command confirmation buttons: No, Yes, Always Allow
 
 Sliding and scrolling:
@@ -146,7 +150,9 @@ Typing `/` opens a clickable command palette. API keys saved with `/key` are not
 Thinking and file previews:
 
 - Responses and thinking stream live, and tool calls execute and render one file or step at a time with their diff previews.
-- When a model returns reasoning, ZynoxCode shows a `✻ Thinking` block before the answer or tool step. The full reasoning is retained and can be expanded or collapsed by clicking the block.
+- While a tool is running, the tool entry and status bar show a live label such as `Editing app.txt...`, `Writing new.txt...`, or `Running npm test...`.
+- When a model returns reasoning, ZynoxCode shows a compact `✻ Thinking` block before the answer or tool step. Click the block to expand the full reasoning in gray italic text, and click again to collapse it.
+- Each assistant turn between tool phases produces its own Thinking block when the model reasons again.
   - Streaming is implemented with SSE for OpenAI-compatible, Anthropic, and Google Gemini APIs, with automatic JSON fallback for compatible gateways and proxies.
   - Anthropic extended thinking is enabled for supported Claude 4 and Claude 3.7 models and preserves signed thinking blocks across tool calls.
 - Google Gemini thinking is enabled for Gemini 2.5 and newer models, with thought summaries and thought signature preservation across tool calls.
@@ -164,6 +170,53 @@ Shell command confirmation:
 - Persisted auto-approval remains available through `/auto`, the `auto` header pill, the `--yolo` flag, or `autoApprove` in the config file.
 
 When input is not a TTY, or when using `-p`, ZynoxCode falls back to a line-based terminal interface so piping and scripts continue to work.
+
+## Skills
+
+ZynoxCode discovers skills at startup and after workspace changes. A skill is a directory containing `SKILL.md` with optional YAML frontmatter:
+
+```markdown
+---
+name: my-skill
+description: When and how to use this skill
+---
+
+# My Skill
+
+Step-by-step instructions for the agent.
+```
+
+Skill search locations:
+
+- `<workspace>/.zynoxcode/skills`
+- `<workspace>/.agents/skills`
+- `~/.zynoxcode/skills`
+- `~/.agents/skills`
+- `~/.config/zynoxcode/skills`
+
+Skills can also be single `.md` files placed directly in a skill directory.
+
+Installed skills are listed in the agent system prompt. When a task matches a skill, the agent calls the `load_skill` tool to read the full `SKILL.md` and follows its instructions. Skill directories are readable by the file tools, including referenced assets and documentation.
+
+Use `/skills` or the Skills row in `/settings` to browse skills, inspect their content, or reload them.
+
+## Settings Page
+
+Open the settings page with `/settings` or by clicking the `settings` pill in the header. The settings page contains clickable rows for:
+
+- Provider and model pickers
+- Thinking toggle
+- Persisted command auto-approval
+- Session Always Allow toggle
+- Workspace information
+- API keys
+- Skills browser and reload
+- Tools reference
+- System information
+- Configuration summary
+- About dialog
+
+Toggling a setting updates the configuration and returns to the settings page.
 
 ## Interactive Commands
 
@@ -186,6 +239,8 @@ When input is not a TTY, or when using `-p`, ZynoxCode falls back to a line-base
 | `/cwd <path>` | Change the workspace directory |
 | `/auto` | Toggle shell command auto-approval |
 | `/think` | Toggle model thinking and reasoning display |
+| `/settings` | Open the settings page |
+| `/skills` | Browse, inspect, and reload skills |
 | `/logo` | Reprint the banner |
 | `/version` | Show version and links |
 | `/exit`, `/quit` | Exit |
@@ -217,6 +272,7 @@ zynoxcode [options] [prompt]
 | `list_files` | List files, optionally recursively |
 | `find_files` | Find files by glob pattern |
 | `search_files` | Search file contents with a regular expression |
+| `load_skill` | Load the full instructions for an available skill |
 | `run_command` | Execute a shell command in the workspace |
 | `system_info` | Report OS, CPU, memory, shell, Node, and git details |
 
@@ -262,6 +318,7 @@ src/tools.ts      Tool definitions and workspace execution
 src/tui.ts        Fullscreen terminal UI with mouse, modals, scrolling, and command palette
 src/ui.ts         Line-based terminal UI and readline wrapper for non-TTY mode
 src/diff.ts       Unified diff generation for file change previews
+src/skills.ts     Skill discovery, frontmatter parsing, and loading
 src/logo.ts       ASCII logos
 src/config.ts     Configuration and key resolution
 src/system.ts     System information detection

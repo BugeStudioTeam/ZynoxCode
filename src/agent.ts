@@ -1,9 +1,14 @@
 import { APP_NAME, DEVELOPER, GITHUB_URL, MAX_AGENT_STEPS, MAX_CONTEXT_CHARS, MAX_CONTEXT_MESSAGES, VERSION } from "./constants.js";
 import { chat } from "./providers.js";
+import type { Skill } from "./skills.js";
 import { formatSystemInfo, gatherSystemInfo } from "./system.js";
-import { executeTool, summarizeToolArguments, TOOL_DEFS } from "./tools.js";
+import { describeToolProgress, executeTool, summarizeToolArguments, TOOL_DEFS } from "./tools.js";
 import type { ToolContext } from "./tools.js";
 import type { AgentUI, Message, ProviderRuntime } from "./types.js";
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function messageSize(message: Message): number {
   let size = message.content.length + (message.reasoning?.length ?? 0);
@@ -166,6 +171,7 @@ class ThinkTagStreamParser {
 
 export class Agent {
   private history: Message[] = [];
+  private skills: Skill[] = [];
   private systemInfoText: string;
 
   constructor(
@@ -185,6 +191,10 @@ export class Agent {
     this.workspace = workspace;
     this.ctx.root = workspace;
     this.systemInfoText = formatSystemInfo(gatherSystemInfo(workspace));
+  }
+
+  setSkills(skills: Skill[]): void {
+    this.skills = skills;
   }
 
   clear(): void {
@@ -254,6 +264,22 @@ export class Agent {
         "11. Thinking is enabled. Begin your response or tool-call turn with a short <think>...</think> block containing your step-by-step reasoning, then continue with the answer or tool call outside the tags. The interface extracts the tags into a collapsible Thinking block. Do not repeat the tags in the final content."
       );
     }
+    rules.push("");
+    if (this.skills.length > 0) {
+      rules.push("Available skills:");
+      for (const skill of this.skills) {
+        const description =
+          skill.description.length > 280 ? `${skill.description.slice(0, 277)}...` : skill.description;
+        rules.push(`- ${skill.name}: ${description} (file: ${skill.filePath})`);
+      }
+      rules.push(
+        "When a task matches a skill, call the load_skill tool with the skill name and follow its instructions. Skill base directories are readable with the file tools."
+      );
+    } else {
+      rules.push(
+        "Available skills: none. Skills can be added under .zynoxcode/skills or .agents/skills in the workspace or home directory."
+      );
+    }
     rules.push(
       "",
       `Current provider: ${this.runtime.label}`,
@@ -292,7 +318,7 @@ export class Agent {
       }
       const messages = this.prepareMessages();
       const label = `${this.runtime.label} · ${this.runtime.model}`;
-      this.ui.startSpinner(step === 0 ? `Thinking with ${this.runtime.label}...` : "Continuing...");
+      this.ui.startSpinner(step === 0 ? `Thinking with ${this.runtime.label}...` : "Thinking...");
       let nativeReasoning = "";
       let reasoningStarted = false;
       let responseStarted = false;
@@ -403,8 +429,17 @@ export class Agent {
           throw new Error("Request cancelled");
         }
         const summary = summarizeToolArguments(call.name, call.arguments);
-        this.ui.printToolCall(call.name, summary);
+        const progress = describeToolProgress(call.name, call.arguments);
+        this.ui.stopSpinner();
+        this.ui.printToolCall(call.name, summary, progress);
+        this.ui.startSpinner(progress);
+        await pause(30);
+        if (signal.aborted) {
+          this.ui.stopSpinner();
+          throw new Error("Request cancelled");
+        }
         const result = await executeTool(call.name, call.arguments, this.ctx);
+        this.ui.stopSpinner();
         this.ui.printToolResult(result);
         this.history.push({
           role: "tool",
@@ -412,6 +447,7 @@ export class Agent {
           toolCallId: call.id,
           toolName: call.name
         });
+        await pause(30);
         if (signal.aborted) {
           throw new Error("Request cancelled");
         }

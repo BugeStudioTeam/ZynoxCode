@@ -72,7 +72,7 @@ export interface AgentUI {
   printUser(text: string): void;
   printThinking(text: string): void;
   printAssistant(text: string, label: string): void;
-  printToolCall(name: string, summary: string): void;
+  printToolCall(name: string, summary: string, progress?: string): void;
   printToolResult(result: ToolResult): void;
   startSpinner(label: string): void;
   stopSpinner(): void;

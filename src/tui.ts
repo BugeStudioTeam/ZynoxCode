@@ -3,9 +3,11 @@ import path from "node:path";
 import { Agent } from "./agent.js";
 import { getRuntime, maskKey, resolveApiKey, saveConfig } from "./config.js";
 import type { StoredConfig } from "./config.js";
-import { APP_NAME, DEVELOPER, GITHUB_URL, VERSION } from "./constants.js";
+import { APP_NAME, CONFIG_FILE, DEVELOPER, GITHUB_URL, VERSION } from "./constants.js";
 import { LOGO_FULL, LOGO_SMALL } from "./logo.js";
 import { isProviderId, PROVIDER_ORDER, PROVIDERS } from "./providers.js";
+import { discoverSkills, findSkill, formatSkillDirectories, readSkillContent } from "./skills.js";
+import type { Skill } from "./skills.js";
 import { formatSystemInfo, gatherSystemInfo } from "./system.js";
 import { TOOL_DEFS } from "./tools.js";
 import type { ToolContext } from "./tools.js";
@@ -60,6 +62,7 @@ interface Block {
   toolResultSummary?: string;
   toolOk?: boolean;
   toolPending?: boolean;
+  toolPendingLabel?: string;
   toolPreview?: FilePreview;
   expanded?: boolean;
   cache?: { width: number; version: number; lines: TLine[] };
@@ -149,6 +152,8 @@ const COMMANDS: PaletteItem[] = [
   { name: "/cwd", description: "Show or change workspace directory" },
   { name: "/auto", description: "Toggle shell command auto-approve" },
   { name: "/think", description: "Toggle model thinking and reasoning display" },
+  { name: "/settings", description: "Open the settings page" },
+  { name: "/skills", description: "List or inspect available skills" },
   { name: "/logo", description: "Show the ZynoxCode banner" },
   { name: "/version", description: "Show version and links" },
   { name: "/exit", description: "Exit ZynoxCode" }
@@ -218,6 +223,7 @@ export class Tui implements AgentUI {
   private runtime: ProviderRuntime;
   private workspace: string;
   private autoApprove: boolean;
+  private skills: Skill[] = [];
   private ctx: ToolContext;
   private agent: Agent;
 
@@ -285,13 +291,17 @@ export class Tui implements AgentUI {
     const colorTerm = (process.env.COLORTERM ?? "").toLowerCase();
     this.trueColor = this.colorEnabled && (colorTerm.includes("truecolor") || colorTerm.includes("24bit"));
     this.s = this.buildStyles();
+    this.skills = discoverSkills(this.workspace);
     this.ctx = {
       root: this.workspace,
       allowOutside: this.config.allowOutsideWorkspace,
       autoApprove: this.autoApprove || this.sessionAlwaysAllow,
+      extraRoots: this.skills.map((skill) => skill.directory),
+      skills: this.skills,
       confirm: (description) => this.confirm(description)
     };
     this.agent = new Agent(this.runtime, this.workspace, this, this.ctx);
+    this.agent.setSkills(this.skills);
     this.transcript.push(this.makeBlock({ kind: "banner" }));
   }
 
@@ -1020,6 +1030,16 @@ export class Tui implements AgentUI {
         { text: this.workspace, style: this.s.white }
       ]
     });
+    lines.push({
+      spans: [
+        { text: "  Skills  ", style: this.s.dim },
+        {
+          text: this.skills.length > 0 ? `${this.skills.length} loaded` : "none installed",
+          style: this.skills.length > 0 ? this.s.cyan : this.s.dim
+        },
+        { text: "  · /skills to inspect · /settings to manage", style: this.s.dim }
+      ]
+    });
     const capabilities = this.wrapWith(
       [
         {
@@ -1164,7 +1184,7 @@ export class Tui implements AgentUI {
       lines[lines.length - 1] = callLine;
       if (block.toolPending) {
         lines.push({
-          spans: [{ text: "  … running", style: this.s.dim }],
+          spans: [{ text: `  … ${block.toolPendingLabel ?? "working"}`, style: this.s.dim }],
           clickableBlock: clickable
         });
       } else if (block.toolResultSummary !== undefined || block.toolOk !== undefined) {
@@ -1392,8 +1412,8 @@ export class Tui implements AgentUI {
           this.toggleThink();
         }
       },
+      { label: "settings", style: this.s.pill, action: () => this.openSettingsModal() },
       { label: "help", style: this.s.pill, action: () => this.openHelpModal() },
-      { label: "tools", style: this.s.pill, action: () => this.openToolsModal() },
       {
         label: "clear",
         style: this.s.pill,
@@ -1910,7 +1930,7 @@ export class Tui implements AgentUI {
   appendReasoning(text: string): void {
     let block = this.findStreamBlock(this.thinkingBlockId, "thinking");
     if (!block) {
-      block = this.makeBlock({ kind: "thinking", text: "", expanded: true });
+      block = this.makeBlock({ kind: "thinking", text: "", expanded: false });
       this.transcript.push(block);
       this.thinkingBlockId = block.id;
     }
@@ -1931,7 +1951,7 @@ export class Tui implements AgentUI {
         block.version += 1;
       }
     } else if (text.trim()) {
-      this.transcript.push(this.makeBlock({ kind: "thinking", text, expanded: true }));
+      this.transcript.push(this.makeBlock({ kind: "thinking", text, expanded: false }));
     }
     this.thinkingBlockId = null;
     this.render();
@@ -1983,7 +2003,7 @@ export class Tui implements AgentUI {
 
   printThinking(text: string): void {
     this.stopSpinner();
-    this.transcript.push(this.makeBlock({ kind: "thinking", text, expanded: true }));
+    this.transcript.push(this.makeBlock({ kind: "thinking", text, expanded: false }));
     this.render();
   }
 
@@ -1993,15 +2013,22 @@ export class Tui implements AgentUI {
     this.render();
   }
 
-  printToolCall(name: string, summary: string): void {
+  printToolCall(name: string, summary: string, progress?: string): void {
     this.stopSpinner();
     this.transcript.push(
-      this.makeBlock({ kind: "tool", toolName: name, toolSummary: summary, toolPending: true })
+      this.makeBlock({
+        kind: "tool",
+        toolName: name,
+        toolSummary: summary,
+        toolPending: true,
+        toolPendingLabel: progress
+      })
     );
     this.render();
   }
 
   printToolResult(result: ToolResult): void {
+    this.stopSpinner();
     for (let index = this.transcript.length - 1; index >= 0; index -= 1) {
       const block = this.transcript[index];
       if (block.kind === "tool" && block.toolPending) {
@@ -2050,6 +2077,7 @@ export class Tui implements AgentUI {
   }
 
   confirm(description: string): Promise<ConfirmDecision> {
+    this.stopSpinner();
     return new Promise<ConfirmDecision>((resolve) => {
       this.modal = {
         type: "confirm",
@@ -2298,14 +2326,24 @@ export class Tui implements AgentUI {
       "  It resets when the conversation is cleared or a new session starts.",
       "",
       "MOUSE",
-      "  Click header controls   Provider, model, auto-approve, thinking, help, tools, clear",
+      "  Click header controls   Provider, model, auto-approve, thinking, settings, help, clear",
       "  Mouse wheel             Scroll conversation or modal text",
       "  Drag transcript         Slide the conversation up and down",
       "  Drag scrollbar          Jump and slide through the conversation",
-      "  Click thinking entry    Expand or collapse reasoning",
+      "  Click thinking entry    Expand or collapse gray reasoning text",
       "  Click tool entry        Expand or collapse tool output and file diff",
-      "  Click modal rows        Select provider or model",
+      "  Click modal rows        Select provider, model, skill, or setting",
       "  Click buttons           Close, confirm, cancel",
+      "",
+      "SKILLS",
+      "  Skills are loaded from SKILL.md files in these locations:",
+      ...formatSkillDirectories(this.workspace).map((directory) => `    ${directory}`),
+      "  Use /skills to browse and inspect skills, or the Skills row in /settings.",
+      "  The agent sees installed skills in its system prompt and loads them with load_skill.",
+      "",
+      "SETTINGS PAGE",
+      "  Open /settings or click the settings header pill to manage provider, model, thinking,",
+      "  auto-approve, session Always Allow, workspace, API keys, skills, tools, and system info.",
       "",
       "COMMANDS",
       ...COMMANDS.map((command) => `  ${command.name.padEnd(12)} ${command.description}`),
@@ -2362,6 +2400,8 @@ export class Tui implements AgentUI {
       `Workspace  ${this.workspace}`,
       `Approve    ${this.autoApprove ? "auto" : "confirm"}${this.sessionAlwaysAllow ? " · session Always Allow" : ""}`,
       `Thinking   ${this.runtime.thinking ? "enabled" : "disabled"}`,
+      `Skills     ${this.skills.length} loaded`,
+      `Config     ${CONFIG_FILE}`,
       `Platform   ${process.platform} ${process.arch}`,
       `Node       ${process.version}`
     ]);
@@ -2476,8 +2516,209 @@ export class Tui implements AgentUI {
     this.workspace = resolved;
     this.agent.setWorkspace(resolved);
     this.ctx.root = resolved;
+    this.reloadSkills();
+    this.addSystem(`Workspace changed to ${resolved} · ${this.skills.length} skills loaded`, "success");
+  }
+
+  private reloadSkills(): void {
+    this.skills = discoverSkills(this.workspace);
+    this.ctx.skills = this.skills;
+    this.ctx.extraRoots = this.skills.map((skill) => skill.directory);
+    this.agent.setSkills(this.skills);
     this.invalidateAllBanners();
-    this.addSystem(`Workspace changed to ${resolved}`, "success");
+  }
+
+  private showSkill(name: string): void {
+    const skill = findSkill(this.skills, name);
+    if (!skill) {
+      this.addSystem(`Skill not found: ${name}`, "error");
+      return;
+    }
+    const raw = readSkillContent(skill);
+    this.openTextModal(`Skill · ${skill.name}`, [
+      `Path: ${skill.filePath}`,
+      `Base directory: ${skill.directory}`,
+      `Source: ${skill.source}`,
+      "",
+      ...raw.replace(/\r\n/g, "\n").split("\n")
+    ]);
+  }
+
+  private openSkillsModal(): void {
+    if (this.skills.length === 0) {
+      this.openTextModal("Skills", [
+        "No skills installed.",
+        "",
+        "Skill directories:",
+        ...formatSkillDirectories(this.workspace).map((directory) => `  ${directory}`),
+        "",
+        "Create a skill file at <directory>/<name>/SKILL.md:",
+        "  ---",
+        "  name: my-skill",
+        "  description: When and how to use this skill",
+        "  ---",
+        "",
+        "The agent sees installed skills in its system prompt and can load them with load_skill.",
+        "Use Reload Skills after adding new skill files."
+      ]);
+      return;
+    }
+    const options: ModalOption[] = this.skills.map((skill) => ({
+      id: skill.name,
+      label: skill.name,
+      detail: skill.description,
+      action: () => {
+        this.showSkill(skill.name);
+      }
+    }));
+    options.push({
+      id: "reload",
+      label: "Reload Skills",
+      detail: "Rescan skill directories",
+      action: () => {
+        this.reloadSkills();
+        this.addSystem(`Skills reloaded: ${this.skills.length} loaded`, "success");
+        this.openSkillsModal();
+      }
+    });
+    this.modal = {
+      type: "options",
+      title: `Skills (${this.skills.length})`,
+      options,
+      selected: 0,
+      scroll: 0
+    };
+    this.render();
+  }
+
+  private openSettingsModal(): void {
+    const meta = PROVIDERS[this.currentProvider];
+    const options: ModalOption[] = [
+      {
+        id: "provider",
+        label: "Provider",
+        detail: `${meta.label} (${this.currentProvider})`,
+        action: () => {
+          this.openProviderModal();
+        }
+      },
+      {
+        id: "model",
+        label: "Model",
+        detail: this.runtime.model,
+        action: () => {
+          this.openModelModal();
+        }
+      },
+      {
+        id: "thinking",
+        label: `Thinking ${this.runtime.thinking ? "[on]" : "[off]"}`,
+        detail: "Reasoning and thinking blocks",
+        action: () => {
+          if (!this.guardIdle()) {
+            return;
+          }
+          void this.toggleThink().then(() => this.openSettingsModal());
+        }
+      },
+      {
+        id: "auto",
+        label: `Auto-approve commands ${this.autoApprove ? "[on]" : "[off]"}`,
+        detail: "Persisted shell auto-approval",
+        action: () => {
+          if (!this.guardIdle()) {
+            return;
+          }
+          void this.toggleAuto().then(() => this.openSettingsModal());
+        }
+      },
+      {
+        id: "always",
+        label: `Session Always Allow ${this.sessionAlwaysAllow ? "[on]" : "[off]"}`,
+        detail: "Allow commands for this conversation only",
+        action: () => {
+          if (!this.guardIdle()) {
+            return;
+          }
+          this.sessionAlwaysAllow = !this.sessionAlwaysAllow;
+          this.syncAutoApprove();
+          this.addSystem(
+            `Session Always Allow ${this.sessionAlwaysAllow ? "enabled" : "disabled"}`,
+            "success"
+          );
+          this.openSettingsModal();
+        }
+      },
+      {
+        id: "workspace",
+        label: "Workspace",
+        detail: this.workspace,
+        action: () => {
+          this.openTextModal("Workspace", [
+            this.workspace,
+            "",
+            "Change the workspace with /cwd <path>.",
+            "Skills are reloaded when the workspace changes."
+          ]);
+        }
+      },
+      {
+        id: "keys",
+        label: "API Keys",
+        detail: "View and save provider keys",
+        action: () => {
+          this.openKeysModal();
+        }
+      },
+      {
+        id: "skills",
+        label: "Skills",
+        detail: `${this.skills.length} loaded`,
+        action: () => {
+          this.openSkillsModal();
+        }
+      },
+      {
+        id: "tools",
+        label: "Tools",
+        detail: `${TOOL_DEFS.length} tools available`,
+        action: () => {
+          this.openToolsModal();
+        }
+      },
+      {
+        id: "system",
+        label: "System Information",
+        detail: "OS, CPU, memory, shell, git",
+        action: () => {
+          this.openSystemModal();
+        }
+      },
+      {
+        id: "config",
+        label: "Configuration",
+        detail: CONFIG_FILE,
+        action: () => {
+          this.openConfigModal();
+        }
+      },
+      {
+        id: "about",
+        label: "About ZynoxCode",
+        detail: `${APP_NAME} ${VERSION} by ${DEVELOPER}`,
+        action: () => {
+          this.openAboutModal();
+        }
+      }
+    ];
+    this.modal = {
+      type: "options",
+      title: "Settings",
+      options,
+      selected: 0,
+      scroll: 0
+    };
+    this.render();
   }
 
   private clearConversation(): void {
@@ -2585,6 +2826,12 @@ export class Tui implements AgentUI {
           return;
         }
         await this.toggleThink();
+        return;
+      case "settings":
+        this.openSettingsModal();
+        return;
+      case "skills":
+        this.openSkillsModal();
         return;
       case "logo":
         this.transcript.push(this.makeBlock({ kind: "banner" }));

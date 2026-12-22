@@ -4,6 +4,8 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { MAX_TOOL_OUTPUT } from "./constants.js";
 import { computeUnifiedDiff } from "./diff.js";
+import { findSkill, readSkillContent } from "./skills.js";
+import type { Skill } from "./skills.js";
 import { gatherSystemInfo, formatSystemInfo } from "./system.js";
 import type { ConfirmDecision, FilePreview, ToolDef, ToolResult } from "./types.js";
 
@@ -11,6 +13,8 @@ export interface ToolContext {
   root: string;
   allowOutside: boolean;
   autoApprove: boolean;
+  extraRoots?: string[];
+  skills?: Skill[];
   confirm: (description: string) => Promise<ConfirmDecision>;
 }
 
@@ -145,6 +149,17 @@ export const TOOL_DEFS: ToolDef[] = [
     }
   },
   {
+    name: "load_skill",
+    description: "Load the full instructions for an available skill by name. Use this when a task matches a listed skill and follow the skill instructions.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Exact skill name or a unique part of the skill name." }
+      },
+      required: ["name"]
+    }
+  },
+  {
     name: "run_command",
     description: "Execute a shell command in the workspace directory and return exit code, stdout, and stderr.",
     parameters: {
@@ -174,7 +189,8 @@ function isWithin(root: string, target: string): boolean {
 function resolvePath(ctx: ToolContext, input: string): string {
   const raw = input && input.trim() ? input.trim() : ".";
   const target = path.resolve(ctx.root, raw);
-  if (!ctx.allowOutside && !isWithin(ctx.root, target)) {
+  const allowedRoots = [ctx.root, ...(ctx.extraRoots ?? [])];
+  if (!ctx.allowOutside && !allowedRoots.some((root) => isWithin(root, target))) {
     throw new Error(`Path escapes the workspace: ${input}`);
   }
   return target;
@@ -695,6 +711,33 @@ function systemInfoTool(ctx: ToolContext): ToolResult {
   };
 }
 
+function loadSkillTool(ctx: ToolContext, args: Record<string, unknown>): ToolResult {
+  const name = String(args.name ?? "").trim();
+  if (!name) {
+    return { ok: false, content: "name is required" };
+  }
+  const skills = ctx.skills ?? [];
+  const skill = findSkill(skills, name);
+  if (!skill) {
+    const available = skills.map((entry) => entry.name).join(", ") || "none";
+    return { ok: false, content: `Skill not found: ${name}. Available skills: ${available}` };
+  }
+  const raw = readSkillContent(skill);
+  const content = [
+    `Skill: ${skill.name}`,
+    `Description: ${skill.description}`,
+    `Base directory: ${skill.directory}`,
+    `File: ${skill.filePath}`,
+    "",
+    raw
+  ].join("\n");
+  return {
+    ok: true,
+    content: truncate(content),
+    summary: `loaded skill ${skill.name}`
+  };
+}
+
 function asRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value)) {
     return value as Record<string, unknown>;
@@ -729,6 +772,8 @@ export async function executeTool(name: string, rawArguments: string, ctx: ToolC
         return await findFilesTool(ctx, parsed);
       case "search_files":
         return await searchFilesTool(ctx, parsed);
+      case "load_skill":
+        return loadSkillTool(ctx, parsed);
       case "run_command":
         return await runCommand(ctx, parsed);
       case "system_info":
@@ -775,11 +820,54 @@ export function summarizeToolArguments(name: string, rawArguments: string): stri
       return `${String(args.pattern ?? "")}${args.path ? ` in ${String(args.path)}` : ""}`;
     case "search_files":
       return `/${String(args.pattern ?? "")}/${args.glob ? ` (${String(args.glob)})` : ""}`;
+    case "load_skill":
+      return String(args.name ?? "");
     case "run_command":
       return String(args.command ?? "");
     case "system_info":
       return "";
     default:
       return "";
+  }
+}
+
+export function describeToolProgress(name: string, rawArguments: string): string {
+  let args: Record<string, unknown> = {};
+  try {
+    args = asRecord(rawArguments ? JSON.parse(rawArguments) : {});
+  } catch {
+    args = {};
+  }
+  const pathArg = typeof args.path === "string" && args.path ? args.path : "file";
+  switch (name) {
+    case "write_file":
+      return `Writing ${pathArg}...`;
+    case "edit_file":
+      return `Editing ${pathArg}...`;
+    case "read_file":
+      return `Reading ${pathArg}...`;
+    case "delete_path":
+      return `Deleting ${pathArg}...`;
+    case "move_path":
+      return `Moving ${String(args.source ?? "path")}...`;
+    case "create_directory":
+      return `Creating directory ${pathArg}...`;
+    case "list_files":
+      return `Listing ${String(args.path ?? ".")}...`;
+    case "find_files":
+      return `Finding ${String(args.pattern ?? "files")}...`;
+    case "search_files":
+      return `Searching ${String(args.pattern ?? "")}...`;
+    case "load_skill":
+      return `Loading skill ${String(args.name ?? "")}...`;
+    case "run_command": {
+      const command = String(args.command ?? "").trim();
+      const short = command.length > 42 ? `${command.slice(0, 39)}...` : command;
+      return `Running ${short || "command"}...`;
+    }
+    case "system_info":
+      return "Inspecting system...";
+    default:
+      return `Running ${name}...`;
   }
 }
