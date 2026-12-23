@@ -51,7 +51,7 @@ ZynoxCode runs in your terminal as a full-screen, mouse-friendly coding agent. I
 - **Mouse and keyboard driven** — clickable header pills, clickable modals and buttons, wheel scrolling, drag-to-scroll transcript, draggable scrollbar, and keyboard shortcuts.
 - **Streaming step-by-step execution** — reasoning, assistant text, tool calls, results, and unified diff previews stream live. Files are shown one by one with live labels such as `Writing path...`, `Editing path...`, `Reading path...`, and `Running command...`.
 - **Multi-provider API support** — OpenAI, Anthropic, DeepSeek, Google Gemini, Grok (xAI), plus configurable base URLs for compatible gateways.
-- **Reasoning and Thinking blocks** — native reasoning from DeepSeek, Anthropic extended thinking, Gemini thought summaries, OpenAI-compatible reasoning fields, and a prompt-based `<think>` fallback for other models.
+- **Staged thinking** — a dedicated thinking phase runs before every response and after each tool phase, streaming private reasoning into collapsible Thinking blocks for every provider and model.
 - **File change previews** — unified diffs with additions, deletions, hunk headers, collapsed inline previews, and click-to-expand details.
 - **Tool action approval** — shell commands and file writes, edits, moves, and deletions require approval by default, with `No`, `Yes`, session-scoped `Always Allow`, and dangerous-command blocking.
 - **Persistent conversations** — automatic saving with AI-generated titles from the first user message, restore, switch, and delete from the UI.
@@ -298,6 +298,7 @@ The status bar shows a spinner and live labels while working, for example:
 ```text
 Thinking with DeepSeek...
 Thinking...
+Responding with DeepSeek...
 Writing src/app.ts...
 Editing README.md...
 Running npm test...
@@ -329,7 +330,7 @@ Running npm test...
 | `/cwd` | Show workspace |
 | `/cwd <path>` | Change workspace and reload skills |
 | `/auto` | Toggle persisted tool auto-approval |
-| `/think` | Toggle thinking and reasoning display |
+| `/think` | Toggle staged thinking and Thinking display |
 | `/logo` | Reprint the banner in the transcript |
 | `/version` | Show version and links |
 | `/exit`, `/quit` | Exit |
@@ -418,9 +419,18 @@ Tool arguments are validated as JSON. Tool outputs are truncated to a safe size 
 - Google Gemini uses `:streamGenerateContent?alt=sse`.
 - Providers that ignore streaming and return JSON are supported through automatic fallback.
 
-Reasoning, text, and tool steps stream into the UI as they arrive. Each tool call executes and displays its result before the next tool starts.
+Thinking, text, and tool steps stream into the UI as they arrive. Each tool call executes and displays its result before the next tool starts.
 
 ### Thinking blocks
+
+When thinking is enabled, ZynoxCode runs a dedicated **thinking stage before every response and after each tool phase**:
+
+1. Before the main model call, the agent sends the current conversation and tool state to a separate internal reasoning stage with tools disabled.
+2. The reasoning stage streams concise private planning text into a collapsed Thinking block.
+3. The completed stage reasoning is attached to the main request as a private plan for that step, then the main response streams assistant text and tool calls.
+4. After tool results are collected, the next loop iteration runs another thinking stage before the next output or tool call.
+
+This works for every provider and model, including models without native reasoning support.
 
 Thinking blocks are compact and collapsed by default:
 
@@ -428,17 +438,11 @@ Thinking blocks are compact and collapsed by default:
 ✻ Thinking ▸ · 120 chars · click to expand
 ```
 
-Click the block to expand the full reasoning in gray italic text. Click again to collapse it. Thinking blocks are created per assistant phase between tool steps.
+Click the block to expand the full reasoning in gray italic text. Click again to collapse it. Each stage gets its own Thinking block, so long multi-step tasks show reasoning before every response and after each tool phase.
 
-Supported reasoning sources:
+The thinking stage uses the provider's non-thinking mode to avoid duplicate reasoning; the main response is also requested without native thinking so only the staged reasoning is displayed. The provider layer still supports native reasoning fields, signed Anthropic thinking blocks, and Gemini thought signatures when used directly.
 
-- **DeepSeek** — `reasoning_content` fields.
-- **OpenAI-compatible** — `reasoning_content` or `reasoning` fields.
-- **Anthropic** — extended thinking for supported Claude 4 and Claude 3.7 models (`thinking` enabled with a 4096-token budget), with signed thinking blocks preserved across tool calls.
-- **Google Gemini** — thinking enabled for Gemini 2.5 and newer models with `includeThoughts: true`; thought signatures are preserved on function calls.
-- **Fallback** — models without native reasoning receive instructions to begin their turn with `<think>...</think>` tags. The tags are parsed live into a Thinking block and removed from final content.
-
-Toggle thinking with `/think`, the `think` header pill, or the `thinking` config field.
+Toggle thinking with `/think`, the `think` header pill, or the `thinking` config field. When thinking is off, no thinking stage runs and no Thinking blocks are shown.
 
 ### File change previews
 
@@ -596,7 +600,7 @@ Open the settings page with `/settings` or the `settings` header pill.
 | --- | --- |
 | Provider | Opens provider picker |
 | Model | Opens model picker |
-| Thinking | Toggles reasoning and thinking display; returns to settings |
+| Thinking | Toggles staged thinking and Thinking display; returns to settings |
 | Auto-approve tools | Toggles persisted `autoApprove`; returns to settings |
 | Session Always Allow | Toggles session-only tool approval; returns to settings |
 | Workspace | Shows workspace and how to change it |
@@ -640,7 +644,7 @@ Default structure:
 | `baseUrls` | Per-provider custom API base URLs |
 | `autoApprove` | Persisted auto-approval for tool actions (file changes and shell commands) |
 | `allowOutsideWorkspace` | Allow file tools to access paths outside the workspace |
-| `thinking` | Enable thinking requests and Thinking blocks |
+| `thinking` | Enable the staged thinking phase before every response and tool phase |
 
 Config files are created with mode `600`. Provider IDs and values are sanitized on load.
 
@@ -675,9 +679,10 @@ Fullscreen TUI / line UI / one-shot CLI
 Agent loop
    ├── Build system prompt (identity, rules, skills, environment)
    ├── Trim context safely (message and character limits)
+   ├── Run thinking stage (stream private plan into Thinking block)
+   ├── Attach stage reasoning as private plan to main request
    ├── Stream provider response (SSE, JSON fallback)
-   ├── Parse thinking tags and native reasoning
-   ├── Print thinking, text, and tool calls incrementally
+   ├── Print text and tool calls incrementally
    ├── Execute tools sequentially
    │     ├── File previews via unified diff
    │     ├── Approval dialog for shell commands

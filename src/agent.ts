@@ -229,29 +229,6 @@ export class Agent {
     return this.history.length;
   }
 
-  private hasNativeThinking(): boolean {
-    if (!this.runtime.thinking) {
-      return false;
-    }
-    const model = this.runtime.model.toLowerCase();
-    if (this.runtime.id === "anthropic") {
-      return (
-        model.includes("claude-sonnet-4") ||
-        model.includes("claude-opus-4") ||
-        model.includes("claude-haiku-4") ||
-        model.includes("claude-3-7") ||
-        model.includes("claude-3.7")
-      );
-    }
-    if (this.runtime.id === "google") {
-      return model.includes("gemini-2.5") || model.includes("gemini-3") || model.includes("thinking");
-    }
-    if (this.runtime.id === "deepseek") {
-      return model.includes("reasoner");
-    }
-    return false;
-  }
-
   private buildSystemPrompt(): string {
     const rules = [
       `You are ${APP_NAME} v${getAppVersion()}, a terminal AI coding agent created by ${DEVELOPER}.`,
@@ -283,9 +260,9 @@ export class Agent {
       "9. When a task requires multiple steps, keep working through tool calls until it is complete, then report the final result.",
       "10. Think carefully before acting. For complex tasks, reason through the approach, inspect evidence, and verify the outcome."
     ];
-    if (this.runtime.thinking && !this.hasNativeThinking()) {
+    if (this.runtime.thinking) {
       rules.push(
-        "11. Thinking is enabled. Begin your response or tool-call turn with a short <think>...</think> block containing your step-by-step reasoning, then continue with the answer or tool call outside the tags. The interface extracts the tags into a collapsible Thinking block. Do not repeat the tags in the final content."
+        "11. Thinking runs as a separate stage before every response and tool step. Use the provided stage reasoning as your plan, and write only the final answer or tool calls in your response. Do not include <think> tags in your response."
       );
     }
     rules.push("");
@@ -426,6 +403,119 @@ export class Agent {
     return [system, ...history];
   }
 
+  private buildThinkingContext(messages: Message[]): string {
+    const entries: string[] = [];
+    for (const message of messages) {
+      if (message.role === "system") {
+        continue;
+      }
+      if (message.role === "user") {
+        entries.push(`User:\n${message.content}`);
+      } else if (message.role === "assistant") {
+        const parts: string[] = [];
+        if (message.content.trim()) {
+          parts.push(message.content);
+        }
+        if (message.toolCalls && message.toolCalls.length > 0) {
+          for (const call of message.toolCalls) {
+            const args = call.arguments.length > 600 ? `${call.arguments.slice(0, 600)}...` : call.arguments;
+            parts.push(`[tool call ${call.name} ${args}]`);
+          }
+        }
+        if (parts.length > 0) {
+          entries.push(`Assistant:\n${parts.join("\n")}`);
+        }
+      } else if (message.role === "tool") {
+        const content =
+          message.content.length > 5000 ? `${message.content.slice(0, 5000)}\n...[truncated]` : message.content;
+        entries.push(`Tool result (${message.toolName ?? "tool"}):\n${content}`);
+      }
+    }
+    let context = entries.join("\n\n");
+    const maxChars = 60000;
+    if (context.length > maxChars) {
+      context = `...[earlier context omitted]\n${context.slice(-maxChars)}`;
+    }
+    return context;
+  }
+
+  private async runThinkingPhase(messages: Message[], signal: AbortSignal): Promise<string> {
+    const context = this.buildThinkingContext(messages);
+    const phaseRuntime: ProviderRuntime = { ...this.runtime, thinking: false };
+    const phaseMessages: Message[] = [
+      {
+        role: "system",
+        content: [
+          "You are the internal thinking stage of ZynoxCode, a terminal coding agent.",
+          "Think before the next action and produce concise, concrete step-by-step reasoning for this stage only.",
+          "Analyze the user request, prior reasoning, tool results, constraints, and likely next steps.",
+          "Decide what should be inspected, changed, executed, or answered next.",
+          "Do not call tools. Do not produce the final answer, final code, or a user-facing summary.",
+          "Output only the private reasoning text for the Thinking block."
+        ].join(" ")
+      },
+      {
+        role: "user",
+        content: `Current conversation and tool state:\n\n${context}\n\nWrite your reasoning for the next stage now.`
+      }
+    ];
+    let phaseText = "";
+    let started = false;
+    const append = (text: string): void => {
+      if (!text) {
+        return;
+      }
+      if (!started) {
+        started = true;
+        this.ui.beginReasoning();
+      }
+      phaseText += text;
+      this.ui.appendReasoning(text);
+    };
+    const parser = new ThinkTagStreamParser(append, append);
+    let reply;
+    try {
+      reply = await chat(phaseRuntime, phaseMessages, [], signal, {
+        onReasoningDelta: (text) => {
+          if (text) {
+            append(text);
+          }
+        },
+        onTextDelta: (text) => {
+          if (text) {
+            parser.push(text);
+          }
+        }
+      });
+    } catch (error) {
+      parser.flush();
+      if (started) {
+        this.ui.endReasoning(phaseText.trim());
+      }
+      if (signal.aborted) {
+        throw error;
+      }
+      return "";
+    }
+    parser.flush();
+    const cleaned = extractTaggedThinking(reply.content);
+    if (!started && (reply.content || reply.reasoning)) {
+      const text = [reply.reasoning?.trim(), cleaned.reasoning?.trim(), cleaned.content.trim()]
+        .filter((part): part is string => Boolean(part))
+        .join("\n\n");
+      if (text) {
+        started = true;
+        this.ui.beginReasoning();
+        this.ui.appendReasoning(text);
+        phaseText = text;
+      }
+    }
+    if (started) {
+      this.ui.endReasoning(phaseText.trim());
+    }
+    return phaseText.trim() || reply.reasoning?.trim() || cleaned.content.trim() || "";
+  }
+
   async send(userInput: string, signal: AbortSignal): Promise<void> {
     this.ui.printUser(userInput);
     this.history.push({ role: "user", content: userInput });
@@ -435,7 +525,36 @@ export class Agent {
       }
       const messages = this.prepareMessages();
       const label = `${this.runtime.label} · ${this.runtime.model}`;
-      this.ui.startSpinner(step === 0 ? `Thinking with ${this.runtime.label}...` : "Thinking...");
+      const thinkingEnabled = this.runtime.thinking;
+      const requestRuntime: ProviderRuntime = thinkingEnabled ? { ...this.runtime, thinking: false } : this.runtime;
+      let phaseReasoning = "";
+      if (thinkingEnabled) {
+        this.ui.startSpinner(step === 0 ? `Thinking with ${this.runtime.label}...` : "Thinking...");
+        phaseReasoning = await this.runThinkingPhase(messages, signal);
+        if (signal.aborted) {
+          this.ui.stopSpinner();
+          throw new Error("Request cancelled");
+        }
+        this.ui.stopSpinner();
+      }
+      let requestMessages = messages;
+      if (phaseReasoning) {
+        const [systemMessage, ...rest] = messages;
+        requestMessages = [
+          {
+            ...systemMessage,
+            content: `${systemMessage.content}\n\nCurrent stage reasoning (private plan for this step):\n${phaseReasoning}`
+          },
+          ...rest
+        ];
+      }
+      this.ui.startSpinner(
+        thinkingEnabled
+          ? `Responding with ${this.runtime.label}...`
+          : step === 0
+            ? `Thinking with ${this.runtime.label}...`
+            : "Continuing..."
+      );
       let nativeReasoning = "";
       let reasoningStarted = false;
       let responseStarted = false;
@@ -467,21 +586,27 @@ export class Agent {
       );
       let reply;
       try {
-        reply = await chat(this.runtime, messages, TOOL_DEFS, signal, {
-          onReasoningDelta: (text) => {
+        const callbacks: {
+          onReasoningDelta?: (text: string) => void;
+          onTextDelta: (text: string) => void;
+        } = {
+          onTextDelta: (text) => {
+            if (text) {
+              parser.push(text);
+            }
+          }
+        };
+        if (!thinkingEnabled) {
+          callbacks.onReasoningDelta = (text) => {
             if (!text) {
               return;
             }
             nativeReasoning += text;
             ensureReasoning();
             this.ui.appendReasoning(text);
-          },
-          onTextDelta: (text) => {
-            if (text) {
-              parser.push(text);
-            }
-          }
-        });
+          };
+        }
+        reply = await chat(requestRuntime, requestMessages, TOOL_DEFS, signal, callbacks);
       } catch (error) {
         parser.flush();
         if (reasoningStarted) {
@@ -498,9 +623,10 @@ export class Agent {
       let reasoning =
         [nativeReasoning.trim(), parser.reasoning.trim()].filter((part) => part.length > 0).join("\n\n") || undefined;
       let content = parser.content;
-      if (!reasoningStarted && !responseStarted && (reply.content || reply.reasoning)) {
+      const fallbackReasoning = thinkingEnabled ? undefined : reply.reasoning;
+      if (!reasoningStarted && !responseStarted && (reply.content || fallbackReasoning)) {
         const tagged = extractTaggedThinking(reply.content);
-        const parts = [reply.reasoning?.trim(), tagged.reasoning?.trim()].filter(
+        const parts = [fallbackReasoning?.trim(), tagged.reasoning?.trim()].filter(
           (part): part is string => Boolean(part)
         );
         reasoning = parts.join("\n\n") || undefined;

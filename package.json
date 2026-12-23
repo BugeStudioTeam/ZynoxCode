@@ -1,6 +1,6 @@
 {
   "name": "zynoxcode",
-  "version": "0.2.8",
+  "version": "0.3.8",
   "description": "ZynoxCode - a terminal AI coding agent with multi-provider support",
   "type": "module",
   "bin": {

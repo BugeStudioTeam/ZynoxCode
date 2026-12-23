@@ -155,7 +155,7 @@ const COMMANDS: PaletteItem[] = [
   { name: "/tools", description: "List agent tools" },
   { name: "/cwd", description: "Show or change workspace directory" },
   { name: "/auto", description: "Toggle tool auto-approve" },
-  { name: "/think", description: "Toggle model thinking and reasoning display" },
+  { name: "/think", description: "Toggle staged thinking and Thinking display" },
   { name: "/settings", description: "Open the settings page" },
   { name: "/skills", description: "List or inspect available skills" },
   { name: "/logo", description: "Show the ZynoxCode banner" },
@@ -1082,7 +1082,7 @@ export class Tui implements AgentUI {
         }
       }
     } else if (block.kind === "thinking") {
-      lines.push({ spans: [] });
+      lines.push({ spans: [], clickableBlock: block.id });
       const text = block.text ?? "";
       const expanded = block.expanded === true;
       lines.push({
@@ -1460,7 +1460,7 @@ export class Tui implements AgentUI {
       this.drawSpans(y, 1, line.spans, layout.contentWidth);
       if (line.clickableBlock !== undefined) {
         const blockId = line.clickableBlock;
-        this.addHit(1, 1 + layout.contentWidth - 1, y, () => this.toggleBlock(blockId));
+        this.addHit(0, layout.contentWidth, y, () => this.toggleBlock(blockId));
       }
     }
     if (flat.length > layout.transcriptRows && layout.transcriptRows > 0) {
@@ -2303,7 +2303,8 @@ export class Tui implements AgentUI {
       "  Ctrl+W             Delete previous word",
       "",
       "THINKING AND FILE PREVIEWS",
-      "  Reasoning models display a collapsed Thinking block before the answer or tool step.",
+      "  A separate thinking stage runs before every response and after each tool phase.",
+      "  Each stage displays a collapsed Thinking block before any output or tool call.",
       "  Click the Thinking block to expand the full reasoning in gray italic text.",
       "  File edits display a ± path preview with +additions and -deletions and diff lines.",
       "  Responses, tool calls, and file previews stream step by step as they happen.",
@@ -2611,7 +2612,7 @@ export class Tui implements AgentUI {
       {
         id: "thinking",
         label: `Thinking ${this.runtime.thinking ? "[on]" : "[off]"}`,
-        detail: "Reasoning and thinking blocks",
+        detail: "Staged thinking before every response and tool phase",
         action: () => {
           if (!this.guardIdle()) {
             return;
@@ -3501,6 +3502,18 @@ export class Tui implements AgentUI {
       if (buf.startsWith("\x1b")) {
         if (buf.length === 1) {
           return;
+        }
+        if (buf.startsWith("\x1b[M")) {
+          if (buf.length < 6) {
+            return;
+          }
+          const b = buf.charCodeAt(3) - 32;
+          const x = buf.charCodeAt(4) - 32;
+          const y = buf.charCodeAt(5) - 32;
+          this.inputBuffer = buf.slice(6);
+          const isRelease = (b & 3) === 3 && (b & 32) === 0 && (b & 64) === 0;
+          this.handleMouse(b, x, y, isRelease);
+          continue;
         }
         if (buf.startsWith("\x1b[<")) {
           const match = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/.exec(buf);
