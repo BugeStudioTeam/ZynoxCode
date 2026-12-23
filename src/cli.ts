@@ -209,12 +209,12 @@ async function main(): Promise<void> {
     root: workspace,
     allowOutside: config.allowOutsideWorkspace,
     autoApprove,
-    extraRoots: skills.map((skill) => skill.directory),
+    readOnlyRoots: skills.map((skill) => skill.directory),
     skills,
     confirm: async (description) => {
       const decision = await ui.confirm(description);
       if (decision === "always") {
-        ui.printSuccess("Always Allow enabled for this conversation. Shell commands will run without confirmation.");
+        ui.printSuccess("Always Allow enabled for this conversation. Tool actions will run without confirmation.");
       }
       return decision;
     }
@@ -471,7 +471,7 @@ async function main(): Promise<void> {
           ctx.root = workspace;
           skills = discoverSkills(workspace);
           ctx.skills = skills;
-          ctx.extraRoots = skills.map((skill) => skill.directory);
+          ctx.readOnlyRoots = skills.map((skill) => skill.directory);
           agent.setSkills(skills);
           ui.printSuccess(`Workspace changed to ${workspace} · ${skills.length} skills loaded`);
           break;
@@ -481,7 +481,7 @@ async function main(): Promise<void> {
           config.autoApprove = autoApprove;
           ctx.autoApprove = autoApprove;
           await saveConfig(config);
-          ui.printSuccess(`Command auto-approve ${autoApprove ? "enabled" : "disabled"}`);
+          ui.printSuccess(`Auto-approve ${autoApprove ? "enabled" : "disabled"}`);
           break;
         }
         case "think": {

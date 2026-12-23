@@ -1,4 +1,4 @@
-import { APP_NAME, DEVELOPER, GITHUB_URL, MAX_AGENT_STEPS, MAX_CONTEXT_CHARS, MAX_CONTEXT_MESSAGES } from "./constants.js";
+import { APP_NAME, DEVELOPER, GITHUB_URL, MAX_CONTEXT_CHARS, MAX_CONTEXT_MESSAGES } from "./constants.js";
 import { getAppVersion } from "./version.js";
 import { chat } from "./providers.js";
 import type { Skill } from "./skills.js";
@@ -21,11 +21,17 @@ function messageSize(message: Message): number {
   return size;
 }
 
-function trimLeading(history: Message[]): Message[] {
-  while (history.length > 0 && history[0].role !== "user") {
-    history.shift();
+function messageTotal(history: Message[]): number {
+  return history.reduce((sum, message) => sum + messageSize(message), 0);
+}
+
+function nextTurnStart(history: Message[]): number {
+  for (let index = 1; index < history.length; index += 1) {
+    if (history[index].role === "user") {
+      return index;
+    }
   }
-  return history;
+  return -1;
 }
 
 function extractTaggedThinking(content: string): { content: string; reasoning?: string } {
@@ -310,19 +316,112 @@ export class Agent {
     return rules.join("\n");
   }
 
-  private prepareMessages(): Message[] {
-    const system: Message = { role: "system", content: this.buildSystemPrompt() };
-    let history = [...this.history];
-    if (history.length > MAX_CONTEXT_MESSAGES) {
-      history = trimLeading(history.slice(-MAX_CONTEXT_MESSAGES));
+  private compactHistory(history: Message[]): Message[] {
+    const messages: Message[] = history.map((message) => ({
+      ...message,
+      toolCalls: message.toolCalls ? message.toolCalls.map((call) => ({ ...call })) : undefined,
+      reasoningBlocks: message.reasoningBlocks ? [...message.reasoningBlocks] : undefined
+    }));
+    for (const message of messages) {
+      message.reasoning = undefined;
     }
-    while (history.length > 1) {
-      const total = history.reduce((sum, message) => sum + messageSize(message), 0);
+    let total = messageTotal(messages);
+    if (total <= MAX_CONTEXT_CHARS) {
+      return messages;
+    }
+    const capContent = (predicate: (message: Message) => boolean, cap: number): void => {
+      for (const message of messages) {
+        if (total <= MAX_CONTEXT_CHARS) {
+          return;
+        }
+        if (!predicate(message) || message.content.length <= cap) {
+          continue;
+        }
+        const removed = message.content.length - cap;
+        message.content = `${message.content.slice(0, cap)}\n...[truncated ${removed} characters for context]`;
+        total = messageTotal(messages);
+      }
+    };
+    for (const cap of [12000, 4000, 1500]) {
+      capContent((message) => message.role === "tool", cap);
       if (total <= MAX_CONTEXT_CHARS) {
+        return messages;
+      }
+    }
+    for (const cap of [8000, 2000]) {
+      capContent((message) => message.role === "assistant", cap);
+      if (total <= MAX_CONTEXT_CHARS) {
+        return messages;
+      }
+    }
+    const lastAssistantToolIndex = (() => {
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        if (messages[index].role === "assistant" && (messages[index].toolCalls?.length ?? 0) > 0) {
+          return index;
+        }
+      }
+      return -1;
+    })();
+    for (let index = 0; index < messages.length && total > MAX_CONTEXT_CHARS; index += 1) {
+      const message = messages[index];
+      if (message.role === "assistant" && message.reasoningBlocks && index !== lastAssistantToolIndex) {
+        message.reasoningBlocks = undefined;
+        total = messageTotal(messages);
+      }
+    }
+    if (total <= MAX_CONTEXT_CHARS) {
+      return messages;
+    }
+    for (const cap of [16000, 6000, 2000]) {
+      capContent((message) => message.role === "user", cap);
+      if (total <= MAX_CONTEXT_CHARS) {
+        return messages;
+      }
+    }
+    while (total > MAX_CONTEXT_CHARS) {
+      let largestIndex = -1;
+      let largestSize = 0;
+      messages.forEach((message, index) => {
+        if (message.content.length > largestSize) {
+          largestSize = message.content.length;
+          largestIndex = index;
+        }
+      });
+      if (largestIndex < 0 || largestSize <= 200) {
         break;
       }
+      const excess = total - MAX_CONTEXT_CHARS;
+      const target = Math.max(200, largestSize - Math.max(excess, Math.floor(largestSize / 2)));
+      const message = messages[largestIndex];
+      const removed = message.content.length - target;
+      message.content = `${message.content.slice(0, target)}\n...[truncated ${removed} characters for context]`;
+      total = messageTotal(messages);
+    }
+    return messages;
+  }
+
+  private prepareMessages(): Message[] {
+    const system: Message = { role: "system", content: this.buildSystemPrompt() };
+    let history = this.history.slice();
+    while (history.length > 0 && history[0].role !== "user") {
       history.shift();
-      trimLeading(history);
+    }
+    while (history.length > MAX_CONTEXT_MESSAGES) {
+      const next = nextTurnStart(history);
+      if (next < 0) {
+        break;
+      }
+      history = history.slice(next);
+    }
+    while (history.length > 0 && messageTotal(history) > MAX_CONTEXT_CHARS) {
+      const next = nextTurnStart(history);
+      if (next < 0) {
+        break;
+      }
+      history = history.slice(next);
+    }
+    if (messageTotal(history) > MAX_CONTEXT_CHARS) {
+      history = this.compactHistory(history);
     }
     return [system, ...history];
   }
@@ -330,7 +429,7 @@ export class Agent {
   async send(userInput: string, signal: AbortSignal): Promise<void> {
     this.ui.printUser(userInput);
     this.history.push({ role: "user", content: userInput });
-    for (let step = 0; step < MAX_AGENT_STEPS; step += 1) {
+    for (let step = 0; ; step += 1) {
       if (signal.aborted) {
         throw new Error("Request cancelled");
       }
@@ -471,7 +570,5 @@ export class Agent {
         }
       }
     }
-    this.ui.stopSpinner();
-    this.ui.printWarning(`Reached the maximum of ${MAX_AGENT_STEPS} agent steps for one request.`);
   }
 }

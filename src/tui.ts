@@ -154,7 +154,7 @@ const COMMANDS: PaletteItem[] = [
   { name: "/sys", description: "Show system information" },
   { name: "/tools", description: "List agent tools" },
   { name: "/cwd", description: "Show or change workspace directory" },
-  { name: "/auto", description: "Toggle shell command auto-approve" },
+  { name: "/auto", description: "Toggle tool auto-approve" },
   { name: "/think", description: "Toggle model thinking and reasoning display" },
   { name: "/settings", description: "Open the settings page" },
   { name: "/skills", description: "List or inspect available skills" },
@@ -298,7 +298,7 @@ export class Tui implements AgentUI {
       root: this.workspace,
       allowOutside: this.config.allowOutsideWorkspace,
       autoApprove: this.autoApprove || this.sessionAlwaysAllow,
-      extraRoots: this.skills.map((skill) => skill.directory),
+      readOnlyRoots: this.skills.map((skill) => skill.directory),
       skills: this.skills,
       confirm: (description) => this.confirm(description)
     };
@@ -2064,7 +2064,7 @@ export class Tui implements AgentUI {
     return new Promise<ConfirmDecision>((resolve) => {
       this.modal = {
         type: "confirm",
-        title: "Confirm Command",
+        title: "Confirm Action",
         question: description,
         selectedButton: 0,
         resolve
@@ -2085,7 +2085,7 @@ export class Tui implements AgentUI {
     }
     this.render();
     if (value === "always") {
-      this.addSystem("Always Allow enabled for this conversation. Shell commands will run without confirmation.", "success");
+      this.addSystem("Always Allow enabled for this conversation. Tool actions will run without confirmation.", "success");
     }
     const resolve = modal.resolve;
     if (resolve) {
@@ -2310,9 +2310,10 @@ export class Tui implements AgentUI {
       "  Click a Thinking or tool entry to expand or collapse its details.",
       "  Use /think or the think header pill to toggle thinking on or off.",
       "",
-      "SHELL COMMAND CONFIRMATION",
-      "  Command prompts offer No, Yes, and Always Allow.",
-      "  Always Allow permits shell commands for the current conversation only and is not saved.",
+      "FILE AND COMMAND CONFIRMATION",
+      "  Shell commands, file writes, edits, moves, and deletions require approval by default.",
+      "  Confirmation prompts offer No, Yes, and Always Allow.",
+      "  Always Allow permits tool actions for the current conversation only and is not saved.",
       "  It resets when a new conversation starts or a new session starts.",
       "",
       "MOUSE",
@@ -2490,7 +2491,7 @@ export class Tui implements AgentUI {
     this.config.autoApprove = enable;
     this.syncAutoApprove();
     await saveConfig(this.config);
-    this.addSystem(`Command auto-approve ${enable ? "enabled" : "disabled"}`, "success");
+    this.addSystem(`Auto-approve ${enable ? "enabled" : "disabled"}`, "success");
   }
 
   private async toggleThink(): Promise<void> {
@@ -2520,7 +2521,7 @@ export class Tui implements AgentUI {
   private reloadSkills(): void {
     this.skills = discoverSkills(this.workspace);
     this.ctx.skills = this.skills;
-    this.ctx.extraRoots = this.skills.map((skill) => skill.directory);
+    this.ctx.readOnlyRoots = this.skills.map((skill) => skill.directory);
     this.agent.setSkills(this.skills);
     this.invalidateAllBanners();
   }
@@ -2620,8 +2621,8 @@ export class Tui implements AgentUI {
       },
       {
         id: "auto",
-        label: `Auto-approve commands ${this.autoApprove ? "[on]" : "[off]"}`,
-        detail: "Persisted shell auto-approval",
+        label: `Auto-approve tools ${this.autoApprove ? "[on]" : "[off]"}`,
+        detail: "Persisted tool auto-approval",
         action: () => {
           if (!this.guardIdle()) {
             return;
@@ -2632,7 +2633,7 @@ export class Tui implements AgentUI {
       {
         id: "always",
         label: `Session Always Allow ${this.sessionAlwaysAllow ? "[on]" : "[off]"}`,
-        detail: "Allow commands for this conversation only",
+        detail: "Allow tool actions for this conversation only",
         action: () => {
           if (!this.guardIdle()) {
             return;

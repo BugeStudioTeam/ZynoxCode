@@ -31,7 +31,7 @@ ZynoxCode runs in your terminal as a full-screen, mouse-friendly coding agent. I
 - [CLI Reference](#cli-reference)
 - [Agent Tools](#agent-tools)
 - [Streaming, Thinking, and File Previews](#streaming-thinking-and-file-previews)
-- [Shell Command Confirmation and Safety](#shell-command-confirmation-and-safety)
+- [Tool Confirmation and Safety](#tool-confirmation-and-safety)
 - [Conversation Storage](#conversation-storage)
 - [Skills](#skills)
 - [Settings Page](#settings-page)
@@ -53,11 +53,11 @@ ZynoxCode runs in your terminal as a full-screen, mouse-friendly coding agent. I
 - **Multi-provider API support** — OpenAI, Anthropic, DeepSeek, Google Gemini, Grok (xAI), plus configurable base URLs for compatible gateways.
 - **Reasoning and Thinking blocks** — native reasoning from DeepSeek, Anthropic extended thinking, Gemini thought summaries, OpenAI-compatible reasoning fields, and a prompt-based `<think>` fallback for other models.
 - **File change previews** — unified diffs with additions, deletions, hunk headers, collapsed inline previews, and click-to-expand details.
-- **Shell command approval** — `No`, `Yes`, and session-scoped `Always Allow` with dangerous-command blocking.
+- **Tool action approval** — shell commands and file writes, edits, moves, and deletions require approval by default, with `No`, `Yes`, session-scoped `Always Allow`, and dangerous-command blocking.
 - **Persistent conversations** — automatic saving with AI-generated titles from the first user message, restore, switch, and delete from the UI.
 - **Skills support** — discovers `SKILL.md` files, exposes a `load_skill` tool, and lets the agent read skill instructions on demand.
 - **Settings page** — clickable rows for provider, model, thinking, approvals, workspace, conversations, API keys, skills, tools, system info, and configuration.
-- **Workspace sandbox** — file tools stay inside the workspace by default, with skill directories explicitly readable.
+- **Workspace sandbox** — file tools stay inside the workspace by default, skill directories are read-only, and symlink escapes are blocked with realpath checks.
 - **Portable installation** — local `npm install` installs `zynoxcode` and `zx` launchers into a writable PATH directory; works on Termux without `/usr/bin/env`.
 
 ---
@@ -174,7 +174,7 @@ Change the workspace:
 zynoxcode --cwd /path/to/project
 ```
 
-Auto-approve shell commands for a run:
+Auto-approve file changes and shell commands for a run:
 
 ```bash
 zynoxcode --yolo
@@ -233,7 +233,7 @@ The interface uses centered modal dialogs with clickable rows and buttons:
 - Configuration
 - System information
 - About
-- Shell command confirmation
+- Tool action confirmation for file changes and shell commands
 
 ### Command palette
 
@@ -328,7 +328,7 @@ Running npm test...
 | `/skills` | Browse, inspect, and reload skills |
 | `/cwd` | Show workspace |
 | `/cwd <path>` | Change workspace and reload skills |
-| `/auto` | Toggle persisted shell command auto-approval |
+| `/auto` | Toggle persisted tool auto-approval |
 | `/think` | Toggle thinking and reasoning display |
 | `/logo` | Reprint the banner in the transcript |
 | `/version` | Show version and links |
@@ -347,7 +347,7 @@ zynoxcode [options] [prompt]
 --provider <name>        Provider: openai, anthropic, deepseek, google, grok
 -m, --model <name>       Model name for the selected provider
 --cwd <path>             Workspace directory (defaults to current directory)
---yolo                   Auto-approve shell command execution
+--yolo                   Auto-approve tool actions (file changes and shell commands)
 --yes                    Alias for --yolo
 -v, --version            Print version
 -h, --help               Print help
@@ -405,7 +405,7 @@ The displayed version is resolved at runtime rather than hardcoded. ZynoxCode fi
 | `run_command` | Execute a shell command in the workspace and capture output |
 | `system_info` | Report platform, kernel, architecture, CPU, memory, shell, Node, workspace, and git branch |
 
-Tool arguments are validated as JSON. Tool outputs are truncated to a safe size for the model context, and transcript previews are rendered separately.
+Tool arguments are validated as JSON. Tool outputs are truncated to a safe size for the model context, and transcript previews are rendered separately. File-changing tools and `run_command` require confirmation unless auto-approval is enabled. `edit_file` performs literal string replacement, so replacement text containing `$` sequences is written exactly as provided.
 
 ---
 
@@ -464,13 +464,25 @@ In the fullscreen UI, previews are shown inline with up to 12 diff lines. Click 
 
 ---
 
-## Shell Command Confirmation and Safety
+## Tool Confirmation and Safety
 
-Shell commands use a three-option confirmation dialog:
+Tool actions that modify the workspace or execute shell commands require approval by default:
 
-- `No` — reject the command.
-- `Yes` — allow this command once.
-- `Always Allow` — allow shell commands for the current conversation only.
+| Tool | Confirmation prompt |
+| --- | --- |
+| `write_file` | `Write file: path (+additions -deletions)` |
+| `edit_file` | `Edit file: path (+additions -deletions)` |
+| `delete_path` | `Delete file: path`, `Delete directory: path`, or `Delete directory recursively: path` |
+| `move_path` | `Move: source -> destination` |
+| `run_command` | `Run command: command` |
+
+Read-only tools (`read_file`, `list_files`, `find_files`, `search_files`, `load_skill`, `system_info`) do not require confirmation.
+
+Every confirmation dialog offers three options:
+
+- `No` — reject the action.
+- `Yes` — allow this action once.
+- `Always Allow` — allow tool actions for the current conversation only.
 
 `Always Allow` is session-scoped:
 
@@ -478,14 +490,14 @@ Shell commands use a three-option confirmation dialog:
 - The header shows `auto:session` while active.
 - It resets on `/new`, `/clear`, the `new chat` pill, loading another conversation, or starting a new session.
 
-Persistent auto-approval is available through:
+Persistent auto-approval for all tool actions is available through:
 
 - `/auto`
 - The `auto` header pill
 - `--yolo` / `--yes`
 - `autoApprove: true` in the config file
 
-Dangerous command patterns are blocked by a safety policy, including:
+Dangerous command patterns are blocked by a safety policy even when auto-approval is enabled, including:
 
 - `rm -rf /`, `rm -rf /*`, and home-directory wipes
 - `mkfs`
@@ -494,7 +506,13 @@ Dangerous command patterns are blocked by a safety policy, including:
 - `shutdown`, `reboot`, `poweroff`
 - Windows format and recursive delete patterns
 
-File tools are restricted to the workspace by default. Skill directories are added as readable roots so the agent can follow referenced skill assets. Set `allowOutsideWorkspace: true` only when you intentionally want unrestricted file access.
+File tools are restricted to the real path of the workspace by default:
+
+- Read operations may also access skill directories, which are read-only.
+- Write, edit, move, delete, and directory creation inside skill directories are denied.
+- Symlinks are resolved with realpath checks; links that escape the workspace or skill roots are rejected, including dangling symlinks and writes through symlinked directories.
+- Symlinks that stay inside the workspace remain usable.
+- Set `allowOutsideWorkspace: true` only when you intentionally want unrestricted file access.
 
 ---
 
@@ -565,7 +583,7 @@ Frontmatter supports folded or literal multiline values (`>` and `|`). If `name`
 
 - Installed skills are listed in the agent system prompt with names, descriptions, and file paths.
 - The agent calls the `load_skill` tool to read a full `SKILL.md` and follows its instructions.
-- Skill directories are added to allowed file roots so referenced assets can be read.
+- Skill directories are added as read-only file roots so referenced assets can be read but never written, edited, or deleted.
 - Use `/skills` or `/settings` → `Skills` to browse skills, inspect content, and reload after adding files.
 
 ---
@@ -579,8 +597,8 @@ Open the settings page with `/settings` or the `settings` header pill.
 | Provider | Opens provider picker |
 | Model | Opens model picker |
 | Thinking | Toggles reasoning and thinking display; returns to settings |
-| Auto-approve commands | Toggles persisted `autoApprove`; returns to settings |
-| Session Always Allow | Toggles session-only shell approval; returns to settings |
+| Auto-approve tools | Toggles persisted `autoApprove`; returns to settings |
+| Session Always Allow | Toggles session-only tool approval; returns to settings |
 | Workspace | Shows workspace and how to change it |
 | Conversations | Opens saved conversation history |
 | API Keys | Shows key status, env vars, and provider key pages |
@@ -620,7 +638,7 @@ Default structure:
 | `models` | Per-provider model overrides |
 | `apiKeys` | Saved provider API keys (prefer environment variables when possible) |
 | `baseUrls` | Per-provider custom API base URLs |
-| `autoApprove` | Persisted shell command auto-approval |
+| `autoApprove` | Persisted auto-approval for tool actions (file changes and shell commands) |
 | `allowOutsideWorkspace` | Allow file tools to access paths outside the workspace |
 | `thinking` | Enable thinking requests and Thinking blocks |
 
@@ -669,8 +687,8 @@ Agent loop
 
 Key components:
 
-- **Agent loop** — up to 30 steps per request; keeps history in memory and persists conversation snapshots.
-- **Context management** — retains up to 80 messages and 240,000 characters, trimming from the oldest safe boundary.
+- **Agent loop** — runs without a fixed step limit until the model returns a final answer, the request is cancelled, or an error occurs.
+- **Context management** — keeps up to 80 messages and 240,000 characters while trimming complete older turns; the latest user turn is never dropped. If the current turn is still too large, tool outputs and oversized content are compacted while preserving message structure.
 - **Providers** — normalized message/tool/reply layer for OpenAI-compatible, Anthropic, and Google APIs with streaming and JSON fallback.
 - **Tools** — workspace-scoped file, search, skill, shell, and system tools; file outputs include previews.
 - **TUI** — cell-grid renderer supporting wide characters, styled spans, overlays, hit regions, mouse parsing, and responsive resize.
@@ -775,7 +793,8 @@ Destructive patterns such as filesystem wipes, disk formatting, and shutdown com
 - Never paste secrets into prompts; the agent is instructed not to expose secrets, but conversation transcripts and tool output may still contain sensitive data if you provide it.
 - Review shell commands before approving them. Use `Always Allow` only for trusted conversations and workspaces.
 - Skill files instruct the agent. Only install `SKILL.md` files from sources you trust.
-- File operations stay inside the workspace by default. Keep `allowOutsideWorkspace` off unless required.
+- File operations stay inside the real workspace path by default. Skill directories are read-only, and symlink escapes are rejected. Keep `allowOutsideWorkspace` off unless required.
+- File writes, edits, moves, deletions, and shell commands require approval unless auto-approval is enabled for the session or configuration.
 - Conversations are stored in plain JSON under `~/.zynoxcode/conversations/`; secure or delete them as needed.
 
 ---

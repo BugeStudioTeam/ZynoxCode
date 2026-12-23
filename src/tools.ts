@@ -13,7 +13,7 @@ export interface ToolContext {
   root: string;
   allowOutside: boolean;
   autoApprove: boolean;
-  extraRoots?: string[];
+  readOnlyRoots?: string[];
   skills?: Skill[];
   confirm: (description: string) => Promise<ConfirmDecision>;
 }
@@ -186,14 +186,77 @@ function isWithin(root: string, target: string): boolean {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
-function resolvePath(ctx: ToolContext, input: string): string {
+function realPathForCheck(target: string): string {
+  let current = path.resolve(target);
+  const tail: string[] = [];
+  while (true) {
+    let stat: fs.Stats | null = null;
+    try {
+      stat = fs.lstatSync(current);
+    } catch {
+      stat = null;
+    }
+    if (stat) {
+      try {
+        const real = fs.realpathSync(current);
+        return tail.length > 0 ? path.join(real, ...tail) : real;
+      } catch {
+        if (stat.isSymbolicLink()) {
+          throw new Error(`Path contains an unresolved symlink: ${current}`);
+        }
+        throw new Error(`Unable to resolve path: ${target}`);
+      }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return path.resolve(target);
+    }
+    tail.unshift(path.basename(current));
+    current = parent;
+  }
+}
+
+function resolvePath(ctx: ToolContext, input: string, mode: "read" | "write" = "write"): string {
   const raw = input && input.trim() ? input.trim() : ".";
   const target = path.resolve(ctx.root, raw);
-  const allowedRoots = [ctx.root, ...(ctx.extraRoots ?? [])];
-  if (!ctx.allowOutside && !allowedRoots.some((root) => isWithin(root, target))) {
+  if (ctx.allowOutside) {
+    return target;
+  }
+  const realTarget = realPathForCheck(target);
+  const realWorkspace = realPathForCheck(ctx.root);
+  const readOnlyRoots = (ctx.readOnlyRoots ?? []).map((root) => realPathForCheck(root));
+  if (mode === "write") {
+    if (readOnlyRoots.some((root) => isWithin(root, realTarget))) {
+      throw new Error(`Path is read-only: ${input}`);
+    }
+    if (!isWithin(realWorkspace, realTarget)) {
+      throw new Error(`Path escapes the workspace: ${input}`);
+    }
+    return target;
+  }
+  const readRoots = [realWorkspace, ...readOnlyRoots];
+  if (!readRoots.some((root) => isWithin(root, realTarget))) {
     throw new Error(`Path escapes the workspace: ${input}`);
   }
   return target;
+}
+
+async function confirmToolAction(
+  ctx: ToolContext,
+  description: string,
+  rejectedSummary = "rejected"
+): Promise<ToolResult | null> {
+  if (ctx.autoApprove) {
+    return null;
+  }
+  const decision = await ctx.confirm(description);
+  if (decision === "no") {
+    return { ok: false, content: "Action was rejected by the user", summary: rejectedSummary };
+  }
+  if (decision === "always") {
+    ctx.autoApprove = true;
+  }
+  return null;
 }
 
 function toRelative(ctx: ToolContext, absolute: string): string {
@@ -324,7 +387,7 @@ async function walk(
 }
 
 async function readFileTool(ctx: ToolContext, args: Record<string, unknown>): Promise<ToolResult> {
-  const target = resolvePath(ctx, String(args.path ?? ""));
+  const target = resolvePath(ctx, String(args.path ?? ""), "read");
   const stat = await fsp.stat(target);
   if (stat.isDirectory()) {
     return { ok: false, content: `${toRelative(ctx, target)} is a directory. Use list_files instead.` };
@@ -365,9 +428,14 @@ async function writeFileTool(ctx: ToolContext, args: Record<string, unknown>): P
   } catch {
     existed = false;
   }
+  const preview = makePreview(relative, existed ? "modify" : "create", before, content, { isNew: !existed });
+  const detail = preview ? ` (+${preview.additions} -${preview.deletions})` : "";
+  const denied = await confirmToolAction(ctx, `Write file: ${relative}${detail}`);
+  if (denied) {
+    return denied;
+  }
   await fsp.mkdir(path.dirname(target), { recursive: true });
   await fsp.writeFile(target, content, "utf8");
-  const preview = makePreview(relative, existed ? "modify" : "create", before, content, { isNew: !existed });
   return {
     ok: true,
     content: `Wrote ${Buffer.byteLength(content, "utf8")} bytes to ${relative}`,
@@ -398,11 +466,16 @@ async function editFileTool(ctx: ToolContext, args: Record<string, unknown>): Pr
       content: `old_string appears ${occurrences} times in ${toRelative(ctx, target)}. Provide more context or set replace_all to true.`
     };
   }
-  const updated = replaceAll ? original.split(oldString).join(newString) : original.replace(oldString, newString);
-  await fsp.writeFile(target, updated, "utf8");
+  const updated = replaceAll ? original.split(oldString).join(newString) : original.replace(oldString, () => newString);
   const replaced = replaceAll ? occurrences : 1;
   const relative = toRelative(ctx, target);
   const preview = makePreview(relative, "modify", original, updated);
+  const detail = preview ? ` (+${preview.additions} -${preview.deletions})` : "";
+  const denied = await confirmToolAction(ctx, `Edit file: ${relative}${detail}`);
+  if (denied) {
+    return denied;
+  }
+  await fsp.writeFile(target, updated, "utf8");
   return {
     ok: true,
     content: `Replaced ${replaced} occurrence(s) in ${relative}`,
@@ -419,12 +492,16 @@ async function deletePathTool(ctx: ToolContext, args: Record<string, unknown>): 
   const relative = toRelative(ctx, target);
   const stat = await fsp.lstat(target);
   let preview: FilePreview | undefined;
+  let description: string;
   if (stat.isDirectory()) {
     const entries = await fsp.readdir(target);
     if (entries.length > 0 && args.recursive !== true) {
       return { ok: false, content: "Directory is not empty. Set recursive to true to delete it." };
     }
-    await fsp.rm(target, { recursive: true, force: false });
+    description =
+      args.recursive === true
+        ? `Delete directory recursively: ${relative}`
+        : `Delete directory: ${relative}`;
   } else {
     if (stat.isFile()) {
       const before = await readTextFile(target);
@@ -432,6 +509,15 @@ async function deletePathTool(ctx: ToolContext, args: Record<string, unknown>): 
         preview = makePreview(relative, "delete", before, "", { isDeleted: true });
       }
     }
+    description = `Delete file: ${relative}`;
+  }
+  const denied = await confirmToolAction(ctx, description);
+  if (denied) {
+    return denied;
+  }
+  if (stat.isDirectory()) {
+    await fsp.rm(target, { recursive: true, force: false });
+  } else {
     await fsp.rm(target);
   }
   return {
@@ -445,6 +531,13 @@ async function deletePathTool(ctx: ToolContext, args: Record<string, unknown>): 
 async function movePathTool(ctx: ToolContext, args: Record<string, unknown>): Promise<ToolResult> {
   const source = resolvePath(ctx, String(args.source ?? ""));
   const destination = resolvePath(ctx, String(args.destination ?? ""));
+  await fsp.lstat(source);
+  const sourceRelative = toRelative(ctx, source);
+  const destinationRelative = toRelative(ctx, destination);
+  const denied = await confirmToolAction(ctx, `Move: ${sourceRelative} -> ${destinationRelative}`);
+  if (denied) {
+    return denied;
+  }
   await fsp.mkdir(path.dirname(destination), { recursive: true });
   try {
     await fsp.rename(source, destination);
@@ -458,8 +551,8 @@ async function movePathTool(ctx: ToolContext, args: Record<string, unknown>): Pr
   }
   return {
     ok: true,
-    content: `Moved ${toRelative(ctx, source)} to ${toRelative(ctx, destination)}`,
-    summary: `moved ${toRelative(ctx, source)} -> ${toRelative(ctx, destination)}`
+    content: `Moved ${sourceRelative} to ${destinationRelative}`,
+    summary: `moved ${sourceRelative} -> ${destinationRelative}`
   };
 }
 
@@ -474,7 +567,7 @@ async function createDirectoryTool(ctx: ToolContext, args: Record<string, unknow
 }
 
 async function listFilesTool(ctx: ToolContext, args: Record<string, unknown>): Promise<ToolResult> {
-  const base = resolvePath(ctx, typeof args.path === "string" ? args.path : ".");
+  const base = resolvePath(ctx, typeof args.path === "string" ? args.path : ".", "read");
   const recursive = args.recursive === true;
   const maxDepth = typeof args.max_depth === "number" ? Math.max(1, Math.floor(args.max_depth)) : 4;
   const lines: string[] = [];
@@ -504,7 +597,7 @@ async function findFilesTool(ctx: ToolContext, args: Record<string, unknown>): P
   if (!pattern) {
     return { ok: false, content: "pattern is required" };
   }
-  const base = resolvePath(ctx, typeof args.path === "string" ? args.path : ".");
+  const base = resolvePath(ctx, typeof args.path === "string" ? args.path : ".", "read");
   const regex = globToRegExp(pattern);
   const matches: string[] = [];
   const limit = 200;
@@ -540,7 +633,7 @@ async function searchFilesTool(ctx: ToolContext, args: Record<string, unknown>):
   } catch (error) {
     return { ok: false, content: `Invalid regular expression: ${(error as Error).message}` };
   }
-  const base = resolvePath(ctx, typeof args.path === "string" ? args.path : ".");
+  const base = resolvePath(ctx, typeof args.path === "string" ? args.path : ".", "read");
   const glob = typeof args.glob === "string" && args.glob.trim() ? globToRegExp(args.glob.trim()) : null;
   const matches: string[] = [];
   const limit = 200;
@@ -621,14 +714,9 @@ function runCommand(ctx: ToolContext, args: Record<string, unknown>): Promise<To
   const timeoutMs =
     typeof args.timeout_ms === "number" ? Math.min(600000, Math.max(1000, Math.floor(args.timeout_ms))) : 120000;
   return (async () => {
-    if (!ctx.autoApprove) {
-      const decision = await ctx.confirm(`Run command: ${command}`);
-      if (decision === "no") {
-        return { ok: false, content: "Command was rejected by the user", summary: "command rejected" };
-      }
-      if (decision === "always") {
-        ctx.autoApprove = true;
-      }
+    const denied = await confirmToolAction(ctx, `Run command: ${command}`, "command rejected");
+    if (denied) {
+      return denied;
     }
     return await new Promise<ToolResult>((resolve) => {
       const child = spawn(command, {

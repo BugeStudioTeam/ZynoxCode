@@ -14,5 +14,4 @@ export const CONVERSATIONS_DIR = path.join(CONFIG_DIR, "conversations");
 export const MAX_TOOL_OUTPUT = 30000;
 export const MAX_CONTEXT_MESSAGES = 80;
 export const MAX_CONTEXT_CHARS = 240000;
-export const MAX_AGENT_STEPS = 30;
 export const REQUEST_TIMEOUT_MS = 180000;
