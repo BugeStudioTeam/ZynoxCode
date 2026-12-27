@@ -1,14 +1,14 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/dark/icon.svg"/>
-    <img src="assets/readme/light/icon.svg" alt="Buge App Manager Icon" width="150"/>
+    <img src="assets/readme/light/icon.svg" alt="ZynoxCode Icon" width="150"/>
   </picture>
 </p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/dark/title.svg"/>
-    <img src="assets/readme/light/title.svg" alt="Buge App Manager" width="520"/>
+    <img src="assets/readme/light/title.svg" alt="ZYNOXCODE" width="520"/>
   </picture>
 </p>
 
